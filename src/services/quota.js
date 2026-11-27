@@ -216,6 +216,8 @@ export function getAllQuotaStatus() {
             unit: "percent",
             plan: account.quota.planType || "Antigravity ACP",
             quotas: account.quota.quotas,
+            buckets: account.quota.buckets || {},
+            active: account.active === true,
             status: account.status,
             reset_at: account.limitedUntil || account.quota?.resetAt || null,
             updated_at: account.quota?.checkedAt || Date.now(),
@@ -223,6 +225,8 @@ export function getAllQuotaStatus() {
         : {
             type: "reset_time",
             status: account.status, // "ready" | "limited" | "unavailable"
+            buckets: account.quota?.buckets || {},
+            active: account.active === true,
             reset_at: account.limitedUntil || account.quota?.resetAt || null,
             updated_at: account.quota?.checkedAt || Date.now(),
           };
@@ -235,7 +239,7 @@ export function getAllQuotaStatus() {
         is_active: account.enabled ? 1 : 0,
         priority: account.priority ?? 0,
         quota: qData,
-        is_exhausted: account.status === "limited",
+        is_exhausted: account.status === "limited" || (Object.keys(account.quota?.buckets || {}).length > 0 && Object.values(account.quota.buckets).every((bucket) => bucket.status === "limited")),
       });
     }
   } catch {}

@@ -148,14 +148,19 @@ Free Tier (Antigravity Developer)
 All limits are reset automatically.
 `;
 
-  const { windows, notes } = parseAntigravityAcpUsageReply(usageOutput);
+  const { windows, groupModels, notes } = parseAntigravityAcpUsageReply(usageOutput);
 
   assert.equal(notes, null);
   assert.equal(windows.length, 4);
+  assert.deepEqual(groupModels, {
+    gemini: ["gemini-2.5-pro", "gemini-2.5-flash"],
+    claude_gpt: ["claude-3-7-sonnet", "gpt-4o"],
+  });
 
   assert.deepEqual(windows[0], {
     label: "Gemini Models · Five Hour Limit",
     group: "Gemini Models",
+    groupKey: "gemini",
     bucket: "Five Hour Limit",
     remainingPercent: 100,
     usedPercent: 0,
@@ -165,6 +170,7 @@ All limits are reset automatically.
   assert.deepEqual(windows[1], {
     label: "Gemini Models · Weekly Limit",
     group: "Gemini Models",
+    groupKey: "gemini",
     bucket: "Weekly Limit",
     remainingPercent: 95,
     usedPercent: 5,
@@ -174,6 +180,7 @@ All limits are reset automatically.
   assert.deepEqual(windows[2], {
     label: "Claude and GPT models · Five Hour Limit",
     group: "Claude and GPT models",
+    groupKey: "claude_gpt",
     bucket: "Five Hour Limit",
     remainingPercent: 45,
     usedPercent: 55,
@@ -183,6 +190,7 @@ All limits are reset automatically.
   assert.deepEqual(windows[3], {
     label: "Claude and GPT models · Weekly Limit",
     group: "Claude and GPT models",
+    groupKey: "claude_gpt",
     bucket: "Weekly Limit",
     remainingPercent: 80,
     usedPercent: 20,
@@ -243,6 +251,7 @@ test("g. inspectAntigravityAcpAccountQuota: sends /usage prompt and populates qu
   assert.equal(res.status, "ready");
   assert.equal(res.planType, "Pro Tier");
   assert.equal(res.windows.length, 2);
+  assert.ok(res.buckets.gemini);
   assert.ok(res.quotas);
 
   const keys = Object.keys(res.quotas);
@@ -255,7 +264,7 @@ test("g. inspectAntigravityAcpAccountQuota: sends /usage prompt and populates qu
   assert.equal(q0.resetAt, "2026-11-27T12:00:00.000Z");
 });
 
-test("h. inspectAntigravityAcpAccountQuota: marks limited if any window has remainingPercent <= 0", async () => {
+test("h. inspectAntigravityAcpAccountQuota: reports a per-bucket exhausted window", async () => {
   let updateListener = null;
 
   const usageOutput = `
@@ -286,6 +295,7 @@ test("h. inspectAntigravityAcpAccountQuota: marks limited if any window has rema
   const res = await inspectAntigravityAcpAccountQuota("acc-zero", { createClient });
 
   assert.equal(res.status, "limited");
+  assert.equal(res.buckets.gemini.status, "limited");
   assert.equal(res.resetAt, Date.UTC(2026, 10, 27, 14, 0, 0));
   assert.equal(getAntigravityAcpCachedQuota("acc-zero")?.status, "limited");
   assert.equal(getAntigravityAcpCachedQuota("acc-zero")?.resetAt, Date.UTC(2026, 10, 27, 14, 0, 0));
@@ -351,4 +361,82 @@ test("i. inspectAntigravityAcpAccountQuota: supports real ACP v1 payload shape (
   assert.equal(res.windows.length, 1);
   assert.equal(res.windows[0].remainingPercent, 90);
   assert.equal(res.windows[0].bucket, "Five Hour Limit");
+});
+
+test("j. probe records catalog from session", async () => {
+  const { getAntigravityAcpAccountCatalog, resetAntigravityAcpCatalogForTests } = await import("../src/services/antigravityAcp/catalog.js");
+  const { registerPendingAntigravityAcpAccount, unregisterPendingAntigravityAcpAccount } = await import("../src/services/antigravityAcp/workers.js");
+  resetAntigravityAcpCatalogForTests();
+
+  const accId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  registerPendingAntigravityAcpAccount(accId);
+
+  const createClient = async () => ({
+    cwd: "/tmp",
+    initialize: async () => ({ protocolVersion: 1 }),
+    newSession: async () => ({
+      sessionId: "s-cat-1",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          options: [{ value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }],
+        },
+      ],
+    }),
+    close: async () => {},
+  });
+
+  await inspectAntigravityAcpAccountQuota(accId, { createClient, force: true });
+  const cat = getAntigravityAcpAccountCatalog(accId);
+  assert.ok(cat);
+  assert.equal(cat.models.length, 1);
+  assert.equal(cat.models[0].id, "gemini-4-hydrogen");
+  unregisterPendingAntigravityAcpAccount(accId);
+});
+
+test("k. mode: 'models' skips /usage prompt and records catalog", async () => {
+  const { getAntigravityAcpAccountCatalog, resetAntigravityAcpCatalogForTests } = await import("../src/services/antigravityAcp/catalog.js");
+  const { registerPendingAntigravityAcpAccount, unregisterPendingAntigravityAcpAccount } = await import("../src/services/antigravityAcp/workers.js");
+  resetAntigravityAcpCatalogForTests();
+
+  const accId = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  registerPendingAntigravityAcpAccount(accId);
+
+  let promptCalled = false;
+  const createClient = async () => ({
+    cwd: "/tmp",
+    initialize: async () => ({ protocolVersion: 1 }),
+    newSession: async () => ({
+      sessionId: "s-cat-2",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          options: [{ value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" }],
+        },
+      ],
+    }),
+    prompt: async () => {
+      promptCalled = true;
+      return { ok: true };
+    },
+    close: async () => {},
+  });
+
+  const res = await inspectAntigravityAcpAccountQuota(accId, {
+    createClient,
+    mode: "models",
+    force: true,
+  });
+
+  assert.equal(promptCalled, false);
+  assert.equal(res.status, "ready");
+  const cat = getAntigravityAcpAccountCatalog(accId);
+  assert.ok(cat);
+  assert.equal(cat.syncSource, "refresh");
+  assert.equal(cat.models[0].id, "claude-sonnet-4-6");
+  unregisterPendingAntigravityAcpAccount(accId);
 });

@@ -7,6 +7,10 @@ export default {
   category: "free",
   format: "openai",
   noAuth: true,
+  concurrency: 1,
+  serialTurns: true,
+  accountSource: "acp",
+  queueTimeoutMs: 120000,
   supportsTools: false,
   transport: {
     format: "openai",

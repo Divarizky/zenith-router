@@ -2,6 +2,8 @@ import { workerIdForAccount } from "./accounts.js";
 import { createAntigravityAcpClient } from "./client.js";
 import { createAntigravityAcpTransport } from "./transport.js";
 import { markAntigravityAcpAccountLimited } from "./profiles.js";
+import { parseGroupModelsNote, normalizeGroupKey } from "./buckets.js";
+import { recordAntigravityAcpAccountCatalog } from "./catalog.js";
 
 // Port of Troupe's antigravity_quota_message: the agent reports an exhausted quota as plain text.
 const QUOTA_TITLE = "Usage Limit Reached";
@@ -68,12 +70,12 @@ export function parseResetTimestamp(text) {
  * - Sub-item: bucket (`  - **Weekly Limit Remaining:** 100% remaining (resets Dec 04, 2026, 04:12 UTC)`)
  */
 export function parseAntigravityAcpUsageReply(text) {
-  if (typeof text !== "string") return { windows: [], notes: null };
+  if (typeof text !== "string") return { windows: [], groupModels: {}, notes: null };
 
   const headingIdx = text.search(/^###\s+Quota Limits/m);
   if (headingIdx === -1) {
     const trimmed = text.trim();
-    return { windows: [], notes: trimmed.length > 0 ? trimmed : null };
+    return { windows: [], groupModels: {}, notes: trimmed.length > 0 ? trimmed : null };
   }
 
   // Extract from `### Quota Limits` until next `### ` heading or end of string
@@ -83,6 +85,7 @@ export function parseAntigravityAcpUsageReply(text) {
 
   const lines = section.split(/\r?\n/);
   const windows = [];
+  const groupModels = {};
   let currentGroup = null;
 
   for (let i = 0; i < lines.length; i++) {
@@ -92,6 +95,14 @@ export function parseAntigravityAcpUsageReply(text) {
     const groupMatch = line.match(/^-\s+\*\*([^*]+)\*\*/);
     if (groupMatch) {
       currentGroup = groupMatch[1].trim();
+      continue;
+    }
+
+    // Check for "*(Models within this group: ...)*" note
+    const noteModels = parseGroupModelsNote(line);
+    if (noteModels && currentGroup) {
+      const gKey = normalizeGroupKey(currentGroup);
+      groupModels[gKey] = [...(groupModels[gKey] || []), ...noteModels];
       continue;
     }
 
@@ -137,9 +148,11 @@ export function parseAntigravityAcpUsageReply(text) {
       }
 
       if (remainingPercent !== null) {
+        const groupKey = normalizeGroupKey(currentGroup);
         windows.push({
           label: `${currentGroup} · ${bucket}`,
           group: currentGroup,
+          groupKey,
           bucket,
           remainingPercent,
           usedPercent,
@@ -149,7 +162,7 @@ export function parseAntigravityAcpUsageReply(text) {
     }
   }
 
-  return { windows, notes: null };
+  return { windows, groupModels, notes: null };
 }
 
 /** Returns `{ resetAt }` (epoch ms or null when not reported) for a quota message, else null. */
@@ -203,6 +216,7 @@ export function clearAntigravityAcpQuotaCacheForTests() {
 export async function inspectAntigravityAcpAccountQuota(
   accountId,
   {
+    mode = "both",
     createClient = defaultCreateClient,
     timeoutMs = DEFAULT_QUOTA_TIMEOUT_MS,
     ttlMs = DEFAULT_QUOTA_TTL_MS,
@@ -276,11 +290,23 @@ export async function inspectAntigravityAcpAccountQuota(
         return { status: "unknown", reason: "timeout", resetAt: null, checkedAt: Date.now() };
       }
 
+      // Always record catalog on fresh session
+      recordAntigravityAcpAccountCatalog(accountId, session, {
+        source: mode === "models" ? "refresh" : "quota",
+      });
+
       const sessionText = typeof session?.message === "string" ? session.message : "";
       const parsedSession = parseAntigravityQuotaMessage(sessionText);
       if (parsedSession) {
-        markAntigravityAcpAccountLimited(accountId, parsedSession.resetAt);
+        markAntigravityAcpAccountLimited(accountId, parsedSession.resetAt, null);
         const result = { status: "limited", resetAt: parsedSession.resetAt, checkedAt: Date.now() };
+        quotaCache.set(accountId, result);
+        return result;
+      }
+
+      // If mode is "models", skip /usage prompt and return immediately
+      if (mode === "models") {
+        const result = { status: "ready", resetAt: null, windows: [], checkedAt: Date.now() };
         quotaCache.set(accountId, result);
         return result;
       }
@@ -320,10 +346,16 @@ export async function inspectAntigravityAcpAccountQuota(
 
       // Parse usage output if present
       if (usageText && usageText.includes("### Quota Limits")) {
-        const { windows } = parseAntigravityAcpUsageReply(usageText);
+        const { windows, groupModels } = parseAntigravityAcpUsageReply(usageText);
         if (windows.length > 0) {
+          // Re-record catalog with groupMap to refine model bucket classification
+          recordAntigravityAcpAccountCatalog(accountId, session, {
+            source: "quota",
+            groupMap: groupModels,
+          });
+
           const quotas = {};
-          let hasLimitedWindow = false;
+          const buckets = {};
           let earliestResetAt = null;
 
           for (const [idx, w] of windows.entries()) {
@@ -338,8 +370,13 @@ export async function inspectAntigravityAcpAccountQuota(
               resetAt: w.resetsAt || null,
             };
 
-            if (w.remainingPercent <= 0) {
-              hasLimitedWindow = true;
+            const bucketKey = w.groupKey || null;
+            if (bucketKey) {
+              const entry = buckets[bucketKey] || { remainingPercent: 100, resetAt: null, status: "ready" };
+              entry.remainingPercent = Math.min(entry.remainingPercent, w.remainingPercent);
+              if (w.remainingPercent <= 0) entry.status = "limited";
+              if (w.resetsAt && (!entry.resetAt || Date.parse(w.resetsAt) < Date.parse(entry.resetAt))) entry.resetAt = w.resetsAt;
+              buckets[bucketKey] = entry;
             }
             if (w.resetsAt) {
               const resetMs = Date.parse(w.resetsAt);
@@ -351,20 +388,13 @@ export async function inspectAntigravityAcpAccountQuota(
             }
           }
 
-          const status = hasLimitedWindow ? "limited" : "ready";
-          const resetAt = earliestResetAt;
-          if (hasLimitedWindow) {
-            markAntigravityAcpAccountLimited(accountId, resetAt);
+          for (const [key, info] of Object.entries(buckets)) {
+            info.remainingPercent = Math.max(0, Math.min(100, info.remainingPercent));
+            if (info.status === "limited") markAntigravityAcpAccountLimited(accountId, info.resetAt ? Date.parse(info.resetAt) : null, key);
           }
-
-          const result = {
-            status,
-            resetAt,
-            planType,
-            windows,
-            quotas,
-            checkedAt: Date.now(),
-          };
+          const status = Object.keys(buckets).length > 0 && Object.values(buckets).every((b) => b.status === "limited") ? "limited" : "ready";
+          const resetAt = earliestResetAt;
+          const result = { status, resetAt, planType, windows, groupModels: groupModels || {}, quotas, buckets, checkedAt: Date.now() };
           quotaCache.set(accountId, result);
           return result;
         }

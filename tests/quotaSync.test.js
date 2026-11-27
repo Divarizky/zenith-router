@@ -10,6 +10,8 @@ import {
   stopQuotaSyncScheduler,
 } from "../src/services/quotaSync.js";
 import { app } from "../src/index.js";
+import { setAntigravityAcpProfiles, resetAntigravityAcpRuntimeStateForTests } from "../src/services/antigravityAcp/profiles.js";
+import { clearAntigravityAcpQuotaCacheForTests } from "../src/services/antigravityAcp/quota.js";
 
 const ENV_KEY = "ZENITH_QUOTA_SYNC_INTERVAL_MINUTES";
 
@@ -112,6 +114,14 @@ test("quotaSync - runQuotaSyncTick always refreshes, there is no on/off toggle",
   } finally {
     setCustomQuotaFetcher(null);
   }
+});
+
+test("quotaSync - automatic tick never probes Antigravity ACP accounts", async () => {
+  initDb(":memory:");
+  resetAntigravityAcpRuntimeStateForTests(); clearAntigravityAcpQuotaCacheForTests();
+  await setAntigravityAcpProfiles([{ id: "a".repeat(32), name: "ACP", enabled: true }]);
+  const result = await runQuotaSyncTick({ intervalMs: 0 });
+  assert.deepEqual(result, {}, "automatic sync is explicitly configured to exclude ACP probes");
 });
 
 test("quotaSync - scheduler off via env, runs first pass on start, stop clears timer", async () => {

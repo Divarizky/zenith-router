@@ -18,6 +18,7 @@ import {
 } from "../src/services/antigravityAcp/profiles.js";
 import { setAntigravityAcpProvisionRootForTests } from "../src/services/antigravityAcp/workers.js";
 import { executeAntigravityAcp } from "../src/executors/antigravityAcp.js";
+import { setActiveAntigravityAcpAccount } from "../src/services/antigravityAcp/policy.js";
 
 const ID_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ID_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -85,8 +86,8 @@ test("a. per-account catalog, getAntigravityAcpAccountsForModel, and merged cata
   const mergedAll = getAntigravityAcpMergedModels();
   assert.deepEqual(mergedAll.map((m) => m.id), ["model-1", "model-2", "model-3"]);
 
-  // listAntigravityAcpModels only includes ready accounts (ID_D is needs_login)
-  assert.deepEqual(listAntigravityAcpModels().map((m) => m.id), ["model-1", "model-2"]);
+  // Active account catalog is authoritative; ID_A is the deterministic active account.
+  assert.deepEqual(listAntigravityAcpModels().map((m) => m.id), ["model-1"]);
 
   // Marking ID_B unavailable excludes its exclusive model-2 if ID_C is also unavailable
   setAntigravityAcpProfileStatus(ID_B, "unavailable");
@@ -109,6 +110,7 @@ test("b. model-targeted routing only selects accounts that support the requested
   recordAntigravityAcpAccountCatalog(ID_A, makeSession(["model-1"]));
   recordAntigravityAcpAccountCatalog(ID_B, makeSession(["model-2"]));
   recordAntigravityAcpAccountCatalog(ID_C, makeSession(["model-1", "model-2"]));
+  setActiveAntigravityAcpAccount(ID_B);
 
   const triedWorkers = [];
   const res = await executeAntigravityAcp({
@@ -140,7 +142,7 @@ test("b. model-targeted routing only selects accounts that support the requested
   assert.ok(!triedWorkers.some((w) => w.includes(ID_A)), "must never try account A for model-2");
 });
 
-test("c. pre-prompt failover advances to next valid account on pre-prompt failure", async (t) => {
+test("c. active account pre-prompt failure returns explicit login error without failover", async (t) => {
   const { rootDir } = await setupEnv(t);
   await setAntigravityAcpProfiles([
     { id: ID_A, name: "acc-a", enabled: true },
@@ -155,6 +157,7 @@ test("c. pre-prompt failover advances to next valid account on pre-prompt failur
   recordAntigravityAcpAccountCatalog(ID_A, makeSession(["model-1"]));
   recordAntigravityAcpAccountCatalog(ID_B, makeSession(["model-2"]));
   recordAntigravityAcpAccountCatalog(ID_C, makeSession(["model-1", "model-2"]));
+  setActiveAntigravityAcpAccount(ID_B);
 
   const triedWorkers = [];
   const res = await executeAntigravityAcp({
@@ -190,12 +193,11 @@ test("c. pre-prompt failover advances to next valid account on pre-prompt failur
     },
   });
 
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 401);
   const json = await res.json();
-  assert.equal(json.choices[0].message.content, "ok-from-c");
-  assert.equal(triedWorkers.length, 2);
+  assert.equal(json.error.code, "acp_active_account_needs_login");
+  assert.equal(triedWorkers.length, 1);
   assert.ok(triedWorkers[0].includes(ID_B));
-  assert.ok(triedWorkers[1].includes(ID_C));
 });
 
 test("d. post-prompt strict anti-replay never calls newSession or prompt on a second account", async (t) => {

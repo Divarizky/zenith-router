@@ -5,6 +5,8 @@ import http from "node:http";
 import os from "node:os";
 import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { recordAntigravityAcpAccountCatalog } from "./catalog.js";
+import { getActiveAntigravityAcpAccountId, setActiveAntigravityAcpAccount } from "./policy.js";
+import { inspectAntigravityAcpAccountQuota } from "./quota.js";
 import pkg from "../../../package.json" with { type: "json" };
 import { createAntigravityAcpClient } from "./client.js";
 import { createAntigravityAcpTransport } from "./transport.js";
@@ -705,6 +707,8 @@ async function runFinalize(record) {
   record.releaseUse?.();
   record.state = "ready";
   record.errorCode = null;
+  if (!getActiveAntigravityAcpAccountId()) setActiveAntigravityAcpAccount(record.accountId);
+  void inspectAntigravityAcpAccountQuota(record.accountId, { mode: "quota", force: true }).catch(() => {});
   clearTimer(record.ttlTimer);
   forgetLater(record);
   return { ok: true, status: "ready", added: record.isNewAccount === true };

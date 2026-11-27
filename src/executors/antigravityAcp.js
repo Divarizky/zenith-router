@@ -4,18 +4,31 @@ import pkg from "../../package.json" with { type: "json" };
 import { createAntigravityAcpClient } from "../services/antigravityAcp/client.js";
 import { createAntigravityAcpTransport } from "../services/antigravityAcp/transport.js";
 import { parseAntigravityQuotaMessage } from "../services/antigravityAcp/quota.js";
-import { parseSessionModelCatalog, recordAntigravityAcpAccountCatalog } from "../services/antigravityAcp/catalog.js";
+import {
+  parseSessionModelCatalog,
+  recordAntigravityAcpAccountCatalog,
+  resolveAntigravityAcpModelRequest,
+  learnAntigravityAcpModelThinking,
+  flattenSelectOptions,
+} from "../services/antigravityAcp/catalog.js";
+import { normalizeEffort } from "../services/antigravityAcp/thinking.js";
+import { bucketForModel } from "../services/antigravityAcp/buckets.js";
+import { maybeAutoSwitchOnLimit, getActiveAntigravityAcpAccountId } from "../services/antigravityAcp/policy.js";
+import { getAntigravityAcpBucketLimits, acquireAntigravityAcpAccountSlot } from "../services/antigravityAcp/profiles.js";
 import { registerExecutor } from "./base.js";
 import {
-  snapshotAntigravityAcpCandidatesForModel,
+  snapshotAntigravityAcpActiveCandidate,
   isAntigravityAcpBindingCurrent,
   setAntigravityAcpProfileStatus,
   isAntigravityAcpEnabled,
   acquireAntigravityAcpAccountUse,
   markAntigravityAcpAccountLimited,
 } from "../services/antigravityAcp/profiles.js";
+import { getProvider } from "../providers/index.js";
+import { resolveProviderConcurrency } from "../services/trafficGuard.js";
 
 const MAX_STREAM_TEXT_BYTES = 1_048_576;
+const warnedSuffixAliases = new Set();
 let transportFactory = null;
 const createTrustedClient = (workerId, options) => createAntigravityAcpClient(workerId, createAntigravityAcpTransport, options);
 
@@ -28,16 +41,24 @@ export function getAntigravityAcpTransportFactory() {
   return transportFactory;
 }
 
-function openAiError(message, type, code, status) {
-  return new Response(JSON.stringify({ error: { message, type, code } }), {
+function openAiError(message, type, code, status, extra = {}, headers = {}) {
+  return new Response(JSON.stringify({ error: { message, type, code, ...extra } }), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
   });
 }
 
+function quotaError(accountId, bucket, resetAt) {
+  const reset = Number.isFinite(resetAt) ? resetAt : null;
+  const retry = reset ? Math.max(1, Math.ceil((reset - Date.now()) / 1000)) : 300;
+  return openAiError("Antigravity account usage limit reached; no automatic replay was attempted", "rate_limit_error", "acp_usage_limit", 429,
+    { bucket, reset_at: reset ? new Date(reset).toISOString() : null }, { "Retry-After": String(retry) });
+}
+
 function requestText(body) {
-  if (!body || Object.keys(body).some((key) => !["model", "messages", "stream"].includes(key))) return null;
+  if (!body || Object.keys(body).some((key) => !["model", "messages", "stream", "stream_options", "reasoning_effort", "reasoning"].includes(key))) return null;
   if (!Array.isArray(body.messages) || body.messages.length === 0 || (body.stream !== undefined && typeof body.stream !== "boolean")) return null;
+  if (body.stream_options !== undefined && (!body.stream_options || typeof body.stream_options !== "object" || Array.isArray(body.stream_options))) return null;
   const turns = [];
   for (const message of body.messages) {
     if (!message || !["system", "user", "assistant"].includes(message.role) || typeof message.content !== "string") return null;
@@ -66,7 +87,7 @@ function errorFrame(code, message) {
   return sseFrame({ error: { message, type: "upstream_error", code } });
 }
 
-function createStreamingResponse({ client, sessionId, body, signal, accountId, release }) {
+function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, thinkingLevel = "none" }) {
   const id = `chatcmpl-acp-${randomUUID()}`;
   const created = Math.floor(Date.now() / 1000);
   let controller;
@@ -129,8 +150,11 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, r
         }
         const quota = parseAntigravityQuotaMessage(text);
         if (quota) {
-          markAntigravityAcpAccountLimited(accountId, quota.resetAt);
-          finishError("acp_usage_limit", "Antigravity account usage limit reached");
+          markAntigravityAcpAccountLimited(accountId, quota.resetAt, bucket);
+          maybeAutoSwitchOnLimit({ accountId, bucket, resetAt: quota.resetAt });
+          const reset = Number.isFinite(quota.resetAt) ? quota.resetAt : null;
+          const retryAfter = reset ? Math.max(1, Math.ceil((reset - Date.now()) / 1000)) : 300;
+          finish(`${sseFrame({ error: { message: "Antigravity account usage limit reached; no automatic replay was attempted", type: "rate_limit_error", code: "acp_usage_limit", bucket, reset_at: reset ? new Date(reset).toISOString() : null, retry_after: retryAfter } })}data: [DONE]\n\n`);
           void abortTurn(false);
           return;
         }
@@ -188,6 +212,8 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, r
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
+      "x-zenith-thinking-level": thinkingLevel,
+      "x-zenith-acp-account": accountName || "",
     },
   });
 }
@@ -205,19 +231,68 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
   if (!isAntigravityAcpEnabled()) return openAiError("Antigravity ACP is disabled", "configuration_error", "acp_disabled", 503);
   if (!createClient) return openAiError("No trusted Antigravity ACP worker adapter is configured", "configuration_error", "acp_unavailable", 503);
 
+  if (body?.reasoning_effort !== undefined) {
+    const norm = normalizeEffort(body.reasoning_effort);
+    if (norm === undefined) {
+      return openAiError("Invalid reasoning effort", "invalid_request_error", "acp_invalid_reasoning_effort", 400);
+    }
+  }
+  if (body?.reasoning !== undefined) {
+    if (!body.reasoning || typeof body.reasoning !== "object" || Array.isArray(body.reasoning)) {
+      return openAiError("Invalid reasoning", "invalid_request_error", "acp_invalid_reasoning_effort", 400);
+    }
+    if (Object.keys(body.reasoning).some((k) => k !== "effort")) {
+      return openAiError("ACP accepts only effort in reasoning", "invalid_request_error", "acp_unsupported_request", 400);
+    }
+    if (body.reasoning.effort !== undefined) {
+      const norm = normalizeEffort(body.reasoning.effort);
+      if (norm === undefined) {
+        return openAiError("Invalid reasoning effort", "invalid_request_error", "acp_invalid_reasoning_effort", 400);
+      }
+    }
+  }
+
   const promptText = requestText(body);
   if (!promptText) return openAiError("ACP accepts only model plus plain-text messages; tools and generation options are unsupported", "invalid_request_error", "acp_unsupported_request", 400);
   const requestedModel = String(body.model || "").replace(/^(?:antigravity-acp|agy-acp)\//i, "");
   if (!requestedModel) return openAiError("ACP requires a model", "invalid_request_error", "model_not_found", 404);
-  const candidates = snapshotAntigravityAcpCandidatesForModel(requestedModel);
-  let modelMissing = false;
-  if (!candidates.length) return openAiError("No Antigravity ACP worker is configured or none supports the requested model", "configuration_error", "acp_unavailable", 503);
 
+  const requestedEffort = (body?.reasoning_effort !== undefined ? normalizeEffort(body.reasoning_effort) : null)
+    ?? (body?.reasoning?.effort !== undefined ? normalizeEffort(body.reasoning.effort) : null);
+
+  const activeId = getActiveAntigravityAcpAccountId();
+  const snapshot = snapshotAntigravityAcpActiveCandidate(requestedModel);
+  const activeCatalog = resolveAntigravityAcpModelRequest(activeId, requestedModel, requestedEffort);
+  const inferredBucket = activeCatalog?.entry?.bucket || bucketForModel(requestedModel);
+  const knownLimit = getAntigravityAcpBucketLimits(activeId)[inferredBucket];
+  if (knownLimit && knownLimit > Date.now()) return quotaError(activeId, inferredBucket, knownLimit);
+  const candidate = snapshot.candidate;
+  if (!candidate) {
+    if (snapshot.reason === "model_missing") return openAiError(`Model '${requestedModel}' is not available on the active ACP account`, "invalid_request_error", "model_not_found", 404);
+    if (snapshot.reason === "needs_login") return openAiError("The active Antigravity ACP account needs login", "authentication_error", "acp_active_account_needs_login", 401);
+    if (snapshot.reason === "bucket_limited") {
+      const accountId = getActiveAntigravityAcpAccountId();
+      const bucket = snapshot.bucket || bucketForModel(requestedModel);
+      const resetAt = snapshot.resetAt || getAntigravityAcpBucketLimits(accountId)[bucket];
+      return quotaError(accountId, bucket, resetAt);
+    }
+    return openAiError("No enabled Antigravity ACP active account is configured", "configuration_error", "acp_active_account_unavailable", 503);
+  }
+  const candidates = [candidate];
+  let modelMissing = false;
   let ready = null;
   for (const { profile, binding } of candidates) {
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
     if (!isAntigravityAcpBindingCurrent(binding)) continue;
     let client;
+    let releaseSlot = null;
+    try {
+      const provider = getProvider("antigravity-acp");
+      releaseSlot = await acquireAntigravityAcpAccountSlot(profile.id, { cap: resolveProviderConcurrency("antigravity-acp") ?? provider?.concurrency ?? 1, timeoutMs: provider?.queueTimeoutMs || 120000, signal });
+    } catch (error) {
+      if (error?.code === "ABORT_ERR") return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
+      return openAiError("Antigravity ACP account concurrency limit reached", "rate_limit_error", "acp_concurrency_limit", 429, {}, { "Retry-After": "120" });
+    }
     const setStatus = (status) => setAntigravityAcpProfileStatus(profile.id, status, binding);
     let keepClient = false;
     let stage = "preflight";
@@ -253,78 +328,121 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         setStatus("ready");
         return openAiError("ACP worker did not report a model catalog; the requested model cannot be selected", "upstream_error", "acp_model_catalog_unavailable", 502);
       }
-      if (!catalog.models.some((m) => m.id === requestedModel)) {
+
+      const resolved = resolveAntigravityAcpModelRequest(catalog, requestedModel, requestedEffort);
+      if (!resolved) {
+        const dynamicModel = catalog.models.some((entry) => entry.id === requestedModel);
         modelMissing = true;
         setStatus("ready");
-        continue;
+        if (!dynamicModel) return openAiError(`Model '${requestedModel}' is not available on the active ACP account`, "invalid_request_error", "model_not_found", 404);
+        // The active session can be newer than its persisted discovery catalog; resolve against it below.
+        catalog.models.push({ id: requestedModel, name: requestedModel, selectValue: requestedModel, variants: null, bucket: bucketForModel(requestedModel), thinkingLevels: [] });
       }
 
-      // Check if requestedModel is directly in configOption select options
+      const resolvedLive = resolveAntigravityAcpModelRequest(catalog, requestedModel, requestedEffort);
+      const { entry, level, viaAlias } = resolvedLive;
+      if (viaAlias && !warnedSuffixAliases.has(requestedModel)) {
+        warnedSuffixAliases.add(requestedModel);
+        console.warn(`[acp] deprecated thinking suffix in model ID '${requestedModel}', use reasoning_effort instead`);
+      }
+
+      // Check if requestedModel or base model is directly in configOption select options
       const configOption = Array.isArray(session.configOptions)
         ? session.configOptions.find((o) => o?.id === catalog.configId)
         : null;
-      const flatOptions = configOption ? (Array.isArray(configOption.options) ? configOption.options.flatMap((item) => (item && Array.isArray(item.options) ? item.options : [item])) : []) : [];
-      const isDirectConfigOption = flatOptions.some((o) => o?.value === requestedModel);
+      const flatOptions = configOption ? flattenSelectOptions(configOption.options) : [];
+
+      const variantId = level && entry.variants?.[level];
+      const modelSelectVal = entry.selectValue || variantId || entry.id;
+      const isDirectConfigOption = flatOptions.some((o) => o?.value === modelSelectVal);
 
       let selected = null;
       if (catalog.method === "config_option" && isDirectConfigOption && typeof client.setConfigOption === "function") {
-        selected = client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value: requestedModel });
-      } else {
-        // Check if model is a thinking variant (e.g. -low, -medium, -high, -xhigh)
-        const thinkingMatch = requestedModel.match(/^(.*)-(low|medium|high|xhigh)$/i);
-        let handledThinking = false;
-        if (thinkingMatch && Array.isArray(session.configOptions)) {
-          const baseModel = thinkingMatch[1];
-          const thinkingLevel = thinkingMatch[2].toLowerCase();
-          const baseOptionMatch = flatOptions.some((o) => o?.value === baseModel);
-          const thoughtOption = session.configOptions.find(
-            (o) => o && (o.category === "thought_level" || o.id === "thinking_level" || o.category === "thinking_level" || o.id === "thought_level")
-          );
-          if (baseOptionMatch && thoughtOption && typeof client.setConfigOption === "function") {
-            handledThinking = true;
-            selected = (async () => {
-              const res1 = await client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value: baseModel });
-              const res2 = await client.setConfigOption({ sessionId: session.sessionId, configId: thoughtOption.id, value: thinkingLevel });
-              return res2 || res1;
-            })();
+        selected = (async () => {
+          const res1 = await client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value: modelSelectVal });
+          let finalRes = res1;
+          if (level) {
+            const opts = res1?.configOptions || session.configOptions;
+            const thoughtOpt = Array.isArray(opts) ? opts.find((o) => o && (o.category === "thought_level" || o.category === "thinking_level" || o.id === "thought_level" || o.id === "thinking_level")) : null;
+            const thinkingId = thoughtOpt?.id || catalog.thinkingConfigId || "thinking_level";
+            const res2 = await client.setConfigOption({ sessionId: session.sessionId, configId: thinkingId, value: level });
+            finalRes = res2 || res1;
           }
+          return finalRes;
+        })();
+      } else if (level && entry.variants?.[level]) {
+        const variantId = entry.variants[level];
+        if (typeof client.setModel === "function" && catalog.method === "legacy") {
+          selected = client.setModel({ sessionId: session.sessionId, modelId: variantId });
+        } else if (typeof client.setConfigOption === "function" && catalog.configId) {
+          selected = client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value: variantId });
+        } else if (typeof client.setModel === "function") {
+          selected = client.setModel({ sessionId: session.sessionId, modelId: variantId });
         }
-        if (!handledThinking) {
-          if (typeof client.setModel === "function") {
-            selected = client.setModel({ sessionId: session.sessionId, modelId: requestedModel });
-          } else if (catalog.method === "config_option" && typeof client.setConfigOption === "function") {
-            selected = client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value: requestedModel });
-          }
+      } else {
+        if (typeof client.setModel === "function" && catalog.method === "legacy") {
+          selected = client.setModel({ sessionId: session.sessionId, modelId: entry.id });
+        } else if (catalog.method === "config_option" && typeof client.setConfigOption === "function") {
+          selected = client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value: entry.id });
+        } else if (typeof client.setModel === "function") {
+          selected = client.setModel({ sessionId: session.sessionId, modelId: entry.id });
         }
       }
 
       if (!selected) throw Object.assign(new Error("model selection unsupported"), { code: "ACP_MODEL_SELECT_UNSUPPORTED" });
       const selectResult = await selected;
-      if (catalog.method === "config_option" && isDirectConfigOption && Array.isArray(selectResult?.configOptions)) {
+      if (catalog.method === "config_option" && Array.isArray(selectResult?.configOptions)) {
         const opt = selectResult.configOptions.find((o) => o?.id === catalog.configId);
-        if (opt && opt.currentValue !== undefined && opt.currentValue !== requestedModel) {
+        const expectedVal = isDirectConfigOption ? modelSelectVal : (level && entry.variants?.[level] ? entry.variants[level] : modelSelectVal);
+        if (opt && opt.currentValue !== undefined && opt.currentValue !== expectedVal) {
           throw Object.assign(new Error("model selection not applied"), { code: "ACP_MODEL_SELECT_REJECTED" });
         }
+        if (level) {
+          const thoughtOpt = selectResult.configOptions.find((o) => o && (o.category === "thought_level" || o.category === "thinking_level" || o.id === "thought_level" || o.id === "thinking_level"));
+          if (thoughtOpt && thoughtOpt.currentValue !== undefined && thoughtOpt.currentValue !== level) {
+            throw Object.assign(new Error("thinking level selection not applied"), { code: "ACP_MODEL_SELECT_REJECTED" });
+          }
+        }
       }
+
+      if (selectResult?.configOptions) {
+        learnAntigravityAcpModelThinking(profile.id, entry.id, selectResult.configOptions);
+      }
+
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       if (!isAntigravityAcpBindingCurrent(binding)) continue;
       setStatus("ready");
-      ready = { client, sessionId: session.sessionId, accountId: profile.id, release: acquireAntigravityAcpAccountUse(profile.id) };
+      ready = {
+        client,
+        sessionId: session.sessionId,
+        accountId: profile.id,
+        release: (() => { const releaseUse = acquireAntigravityAcpAccountUse(profile.id); return () => { releaseUse(); releaseSlot?.(); }; })(),
+        accountName: profile.name,
+        bucket: entry.bucket || bucketForModel(entry.id),
+        thinkingLevel: level || "none",
+      };
       keepClient = true;
       break;
     } catch (error) {
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       const preDispatchAuthRequired = stage !== "prompt" && error?.code === -32000;
       const localUnavailable = stage === "preflight" && error?.code === "ACP_LOCAL_UNAVAILABLE";
-      if (preDispatchAuthRequired || localUnavailable) {
-        setStatus(preDispatchAuthRequired ? "needs_login" : "unavailable");
-        continue;
+      if (preDispatchAuthRequired) {
+        setStatus("needs_login");
+        releaseSlot?.();
+        return openAiError("The active Antigravity ACP account needs login", "authentication_error", "acp_active_account_needs_login", 401);
+      }
+      if (localUnavailable) {
+        setStatus("unavailable");
+        releaseSlot?.();
+        return openAiError("The active Antigravity ACP account is unavailable", "upstream_error", "acp_active_account_unavailable", 503);
       }
       setStatus(error?.code === -32000 ? "needs_login" : "unavailable");
       return openAiError("ACP worker request failed; no automatic replay was attempted", "upstream_error", errorStatus(error, stage), 502);
     } finally {
       if (!keepClient) {
         try { await client?.close?.(); } catch {}
+        releaseSlot?.();
       }
     }
   }
@@ -337,7 +455,17 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
   }
 
   if (body.stream === true) {
-    return createStreamingResponse({ client: ready.client, sessionId: ready.sessionId, body: { ...body, promptText }, signal, accountId: ready.accountId, release: ready.release });
+    return createStreamingResponse({
+      client: ready.client,
+      sessionId: ready.sessionId,
+      body: { ...body, promptText },
+      signal,
+      accountId: ready.accountId,
+      accountName: ready.accountName,
+      bucket: ready.bucket,
+      release: ready.release,
+      thinkingLevel: ready.thinkingLevel,
+    });
   }
 
   const output = [];
@@ -361,8 +489,9 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     const quota = parseAntigravityQuotaMessage(output.join(""));
     if (quota) {
       // The prompt was already dispatched: report the limit, never replay on another account.
-      markAntigravityAcpAccountLimited(ready.accountId, quota.resetAt);
-      return openAiError("Antigravity account usage limit reached; no automatic replay was attempted", "rate_limit_error", "acp_usage_limit", 429);
+      markAntigravityAcpAccountLimited(ready.accountId, quota.resetAt, ready.bucket);
+      maybeAutoSwitchOnLimit({ accountId: ready.accountId, bucket: ready.bucket, resetAt: quota.resetAt });
+      return quotaError(ready.accountId, ready.bucket, quota.resetAt);
     }
     return new Response(JSON.stringify({
       id: `chatcmpl-acp-${randomUUID()}`,
@@ -370,7 +499,14 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       created: Math.floor(Date.now() / 1000),
       model: body.model,
       choices: [{ index: 0, message: { role: "assistant", content: output.join("") }, finish_reason: ["max_tokens", "max_turn_requests"].includes(stopReason) ? "length" : "stop" }],
-    }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "x-zenith-thinking-level": ready.thinkingLevel,
+        "x-zenith-acp-account": ready.accountName,
+      },
+    });
   } catch {
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
     return openAiError("ACP worker request failed; no automatic replay was attempted", "upstream_error", "acp_outcome_unknown", 502);

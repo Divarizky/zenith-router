@@ -4,6 +4,7 @@ import { hasQuotaFetcher } from "./quota/index.js";
 import { logQuiet } from "./logger.js";
 import { listAntigravityAcpProfiles } from "./antigravityAcp/profiles.js";
 import { inspectAntigravityAcpAccountQuota } from "./antigravityAcp/quota.js";
+import { getActiveAntigravityAcpAccountId } from "./antigravityAcp/policy.js";
 
 const DEFAULT_INTERVAL_MINUTES = 15;
 
@@ -28,7 +29,7 @@ export function getQuotaSyncIntervalMs() {
  * right after a manual sync does not hammer the same endpoint twice.
  * Returns { [connectionId]: { ok, quota? | error? } }.
  */
-export async function syncAllQuotas({ minAgeMs = 0, quiet = false } = {}) {
+export async function syncAllQuotas({ minAgeMs = 0, quiet = false, includeAcp = "none" } = {}) {
   if (running) return {};
   running = true;
   const results = {};
@@ -51,7 +52,10 @@ export async function syncAllQuotas({ minAgeMs = 0, quiet = false } = {}) {
     }
 
     try {
-      const acpProfiles = listAntigravityAcpProfiles().filter((a) => a.enabled);
+      const allProfiles = listAntigravityAcpProfiles().filter((a) => a.enabled);
+      const activeId = getActiveAntigravityAcpAccountId();
+      const activeProfiles = allProfiles.filter((a) => a.id === activeId);
+      const acpProfiles = includeAcp === "active" ? activeProfiles : includeAcp === "all" ? allProfiles : [];
       for (const acp of acpProfiles) {
         try {
           const quota = await inspectAntigravityAcpAccountQuota(acp.id, { force: true });
@@ -83,7 +87,7 @@ export async function syncAllQuotas({ minAgeMs = 0, quiet = false } = {}) {
  * interval is 0.
  */
 export async function runQuotaSyncTick({ intervalMs = getQuotaSyncIntervalMs() } = {}) {
-  return syncAllQuotas({ minAgeMs: Math.floor(intervalMs / 2), quiet: true });
+  return syncAllQuotas({ minAgeMs: Math.floor(intervalMs / 2), quiet: true, includeAcp: "none" });
 }
 
 /**

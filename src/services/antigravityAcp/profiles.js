@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getActiveAntigravityAcpAccountId, resolveActiveAccount, setActiveAntigravityAcpAccount } from "./policy.js";
 import { getSetting, setSetting } from "../settings.js";
 import { getAntigravityAcpCachedQuota } from "./quota.js";
 import {
@@ -9,13 +10,15 @@ import {
   registerPendingAntigravityAcpAccount, unregisterPendingAntigravityAcpAccount, isPendingAntigravityAcpAccount, verifyAntigravityAcpWorkerHealth,
 } from "./workers.js";
 import { DEFAULT_LIMIT_MS } from "./quota.js";
-import { resetAntigravityAcpCatalogForTests, getAntigravityAcpAccountCatalog, invalidateAntigravityAcpAccountCatalog, getAntigravityAcpMergedModels } from "./catalog.js";
+import { resetAntigravityAcpCatalogForTests, getAntigravityAcpAccountCatalog, invalidateAntigravityAcpAccountCatalog, getAntigravityAcpMergedModels, resolveAntigravityAcpModelRequest } from "./catalog.js";
 
 const ENABLED_SETTING = "antigravity_acp_enabled";
 const VALID_STATUSES = new Set(["ready", "needs_login", "unavailable"]);
 const profileStatuses = new Map();
 const limitedUntil = new Map();
 const activeUse = new Map();
+const slotUse = new Map();
+const slotQueues = new Map();
 let configGeneration = 0;
 let clock = () => Date.now();
 
@@ -28,6 +31,8 @@ export function resetAntigravityAcpRuntimeStateForTests() {
   profileStatuses.clear();
   limitedUntil.clear();
   activeUse.clear();
+  slotUse.clear();
+  slotQueues.clear();
   resetAntigravityAcpCatalogForTests();
 }
 
@@ -39,29 +44,39 @@ export function getAntigravityAcpConfigGeneration() {
   return configGeneration;
 }
 
+function bucketLimits(id) {
+  const buckets = limitedUntil.get(id);
+  if (!buckets) return {};
+  for (const [bucket, until] of buckets) if (until <= clock()) buckets.delete(bucket);
+  if (!buckets.size) limitedUntil.delete(id);
+  return Object.fromEntries(buckets);
+}
+
 function isLimited(id) {
-  const until = limitedUntil.get(id);
-  if (until === undefined) return false;
-  if (until > clock()) return true;
-  limitedUntil.delete(id);
-  return false;
+  const values = Object.values(bucketLimits(id));
+  return values.length > 0 && values.every((until) => until > clock());
 }
 
 function needsLogin(id) {
   return isDerivedWorkerMode() && !accountHasLoginFile(id);
 }
 
-/** Marks an account limited until the reported reset, or five hours when none was reported. */
-export function markAntigravityAcpAccountLimited(accountId, resetAt = null) {
+/** Marks one quota bucket, or every known/common bucket when bucket is omitted. */
+export function markAntigravityAcpAccountLimited(accountId, resetAt = null, bucket = null) {
   if (!getAccounts().some(({ id }) => id === accountId)) return false;
   const now = clock();
   const until = Number.isFinite(resetAt) && resetAt > now ? resetAt : now + DEFAULT_LIMIT_MS;
-  limitedUntil.set(accountId, until);
+  const map = limitedUntil.get(accountId) || new Map();
+  for (const key of bucket ? [bucket] : ["gemini", "claude_gpt"]) map.set(key, until);
+  limitedUntil.set(accountId, map);
   return true;
 }
 
+export function getAntigravityAcpBucketLimits(accountId) { return bucketLimits(accountId); }
+export function isAntigravityAcpBucketLimited(accountId, bucket) { return (bucketLimits(accountId)[bucket] || 0) > clock(); }
 export function getAntigravityAcpAccountLimitedUntil(accountId) {
-  return isLimited(accountId) ? limitedUntil.get(accountId) : null;
+  const values = Object.values(bucketLimits(accountId));
+  return values.length && values.every((until) => until > clock()) ? Math.min(...values) : null;
 }
 
 /** Counts an in-flight request/login against an account so it cannot be deleted underneath it. Returns a release function. */
@@ -187,6 +202,7 @@ export async function removeAntigravityAcpAccount(accountId) {
     if (!await removeAntigravityAcpAccountDirs(accountId)) return { ok: false, reason: "cleanup_failed" };
     if (!writeAccounts(getAccounts().filter((a) => a.id !== accountId), { bump: true })) return { ok: false, reason: "invalid" };
     limitedUntil.delete(accountId);
+    if (getActiveAntigravityAcpAccountId() === accountId) setActiveAntigravityAcpAccount(null);
     invalidateAntigravityAcpAccountCatalog(accountId);
     return { ok: true };
   } finally {
@@ -198,7 +214,9 @@ export function setAntigravityAcpAccountEnabled(accountId, enabled) {
   if (typeof enabled !== "boolean") return false;
   const accounts = getAccounts();
   if (!accounts.some((a) => a.id === accountId)) return false;
-  return writeAccounts(accounts.map((a) => (a.id === accountId ? { ...a, enabled } : a)), { bump: true });
+  const ok = writeAccounts(accounts.map((a) => (a.id === accountId ? { ...a, enabled } : a)), { bump: true });
+  if (ok && !enabled && getActiveAntigravityAcpAccountId() === accountId) setActiveAntigravityAcpAccount(null);
+  return ok;
 }
 
 /** Replaces the whole ordered list (order = routing order). Strict allowlist validation applies. */
@@ -273,21 +291,83 @@ export function listAntigravityAcpProfiles() {
     status: getAntigravityAcpProfileStatus(account.id),
     limitedUntil: getAntigravityAcpAccountLimitedUntil(account.id),
     quota: getAntigravityAcpCachedQuota(account.id) || null,
+    active: getActiveAntigravityAcpAccountId() === account.id,
+    buckets: getAntigravityAcpBucketLimits(account.id),
+    inFlight: getAntigravityAcpInFlight(account.id),
+    catalogSyncedAt: getAntigravityAcpAccountCatalog(account.id)?.syncedAt || null,
+    modelCount: getAntigravityAcpAccountCatalog(account.id)?.models?.length || 0,
   }));
 }
 
 /** Accounts that may serve the model: enabled, routable, and not known to lack it. Unknown catalogs stay candidates and are checked on the session. */
+export function snapshotAntigravityAcpActiveCandidate(model) {
+  const id = getActiveAntigravityAcpAccountId();
+  const accounts = getAccounts();
+  const saved = accounts.find((a) => a.id === id);
+  if (saved && !saved.enabled) return { candidate: null, reason: "disabled" };
+  const active = resolveActiveAccount();
+  if (!active) return { candidate: null, reason: "no_active" };
+  if (!active.enabled) return { candidate: null, reason: "disabled" };
+  if (needsLogin(active.id) || profileStatuses.get(active.id) === "needs_login") return { candidate: null, reason: "needs_login" };
+  const catalog = getAntigravityAcpAccountCatalog(active.id);
+  if (catalog && !resolveAntigravityAcpModelRequest(catalog, model)) return { candidate: null, reason: "model_missing" };
+  const resolved = catalog ? resolveAntigravityAcpModelRequest(catalog, model) : null;
+  if (resolved && isAntigravityAcpBucketLimited(active.id, resolved.entry.bucket || "gemini")) return { candidate: null, reason: "bucket_limited", bucket: resolved.entry.bucket || "gemini", resetAt: getAntigravityAcpBucketLimits(active.id)[resolved.entry.bucket || "gemini"] };
+  const binding = { profileId: active.id, workerId: workerIdForAccount(active.id), generation: configGeneration };
+  return { candidate: { profile: { ...active, workerId: binding.workerId }, binding }, reason: null };
+}
+
+/** @deprecated use snapshotAntigravityAcpActiveCandidate */
 export function snapshotAntigravityAcpCandidatesForModel(model) {
-  return snapshotAntigravityAcpCandidates().filter(({ profile }) => {
-    const catalog = getAntigravityAcpAccountCatalog(profile.id);
-    return !catalog || catalog.models.some((m) => m.id === model);
+  const { candidate } = snapshotAntigravityAcpActiveCandidate(model);
+  return candidate ? [candidate] : [];
+}
+
+export function acquireAntigravityAcpAccountSlot(accountId, { cap = 1, timeoutMs = 120000, signal } = {}) {
+  cap = Math.max(1, Number(cap) || 1);
+  const attempt = () => {
+    const used = slotUse.get(accountId) || 0;
+    if (used < cap) { slotUse.set(accountId, used + 1); return Promise.resolve(makeSlotRelease(accountId)); }
+    return null;
+  };
+  const immediate = attempt();
+  if (immediate) return immediate;
+  return new Promise((resolve, reject) => {
+    const queue = slotQueues.get(accountId) || [];
+    const entry = { resolve, reject, signal, timer: null, abort: null };
+    const remove = () => { const i = queue.indexOf(entry); if (i >= 0) queue.splice(i, 1); };
+    entry.abort = () => { remove(); clearTimeout(entry.timer); reject(Object.assign(new Error("ACP slot wait aborted"), { code: "ABORT_ERR" })); };
+    if (signal?.aborted) return entry.abort();
+    signal?.addEventListener("abort", entry.abort, { once: true });
+    entry.timer = setTimeout(() => { remove(); signal?.removeEventListener("abort", entry.abort); reject(Object.assign(new Error("ACP concurrency queue timeout"), { code: "ACP_CONCURRENCY_LIMIT" })); }, Math.max(0, timeoutMs));
+    entry.timer.unref?.();
+    queue.push(entry); slotQueues.set(accountId, queue);
   });
 }
 
-/** Merged model list across ready, enabled accounts; non-ready accounts contribute nothing. */
+function makeSlotRelease(accountId) {
+  let released = false;
+  return () => {
+    if (released) return; released = true;
+    const left = Math.max(0, (slotUse.get(accountId) || 1) - 1);
+    if (left) slotUse.set(accountId, left); else slotUse.delete(accountId);
+    const queue = slotQueues.get(accountId);
+    if (queue?.length) {
+      const entry = queue.shift(); clearTimeout(entry.timer); entry.signal?.removeEventListener("abort", entry.abort);
+      slotUse.set(accountId, (slotUse.get(accountId) || 0) + 1);
+      entry.resolve(makeSlotRelease(accountId));
+    }
+    if (!queue?.length) slotQueues.delete(accountId);
+  };
+}
+export function getAntigravityAcpInFlight(accountId) { return slotUse.get(accountId) || 0; }
+
 export function listAntigravityAcpModels() {
+  const active = resolveActiveAccount();
+  const owner = active && getAntigravityAcpAccountCatalog(active.id);
+  if (owner?.models) return owner.models.map((m) => ({ ...m, availability: "active_account" }));
   return getAntigravityAcpMergedModels((id) => {
     const status = getAntigravityAcpProfileStatus(id);
-    return status === "ready" || (!isDerivedWorkerMode() && !needsLogin(id) && !isLimited(id) && profileStatuses.get(id) !== "unavailable" && profileStatuses.get(id) !== "needs_login");
-  });
+    return status === "ready" || (!isDerivedWorkerMode() && !needsLogin(id) && profileStatuses.get(id) !== "unavailable" && profileStatuses.get(id) !== "needs_login");
+  }).map((m) => ({ ...m, availability: "other_account" }));
 }

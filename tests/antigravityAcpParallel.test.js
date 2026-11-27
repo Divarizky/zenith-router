@@ -23,6 +23,7 @@ import {
 import { workerIdForAccount } from "../src/services/antigravityAcp/accounts.js";
 import { recordAntigravityAcpAccountCatalog } from "../src/services/antigravityAcp/catalog.js";
 import { executeAntigravityAcp } from "../src/executors/antigravityAcp.js";
+import { setActiveAntigravityAcpAccount, resetAntigravityAcpPolicyForTests } from "../src/services/antigravityAcp/policy.js";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import {
@@ -47,6 +48,7 @@ async function setupIsolatedEnv(t) {
 
   initDb(dbPath);
   resetAntigravityAcpRuntimeStateForTests();
+  resetAntigravityAcpPolicyForTests();
   resetAntigravityAcpWorkerStateForTests();
   resetAntigravityAcpLoginForTests();
   setAntigravityAcpProvisionRootForTests(provisionRoot);
@@ -85,8 +87,8 @@ async function provisionTwoAccounts(fakeBin) {
     }
   }
 
-  recordAntigravityAcpAccountCatalog(ID_A, { models: { availableModels: [{ modelId: "model-a", name: "Model A" }], currentModelId: "model-a" } });
-  recordAntigravityAcpAccountCatalog(ID_B, { models: { availableModels: [{ modelId: "model-b", name: "Model B" }], currentModelId: "model-b" } });
+  recordAntigravityAcpAccountCatalog(ID_A, { models: { availableModels: [{ modelId: "model-a", name: "Model A" }, { modelId: "model-b", name: "Model B" }], currentModelId: "model-a" } });
+  recordAntigravityAcpAccountCatalog(ID_B, { models: { availableModels: [{ modelId: "model-a", name: "Model A" }, { modelId: "model-b", name: "Model B" }], currentModelId: "model-b" } });
   return { workerA: workerIdForAccount(ID_A), workerB: workerIdForAccount(ID_B), fakeBin };
 }
 
@@ -126,9 +128,10 @@ test("verifyAntigravityAcpWorkerHealth and syncAntigravityAcpProfileHealth detec
   assert.equal(getAntigravityAcpProfileStatus(ID_A), "unavailable");
 });
 
-test("a. concurrent requests on two accounts run on separate workers/sessions with zero cross-talk", async (t) => {
+test("a. concurrent requests stay pinned to the active account", async (t) => {
   const { fakeBin } = await setupIsolatedEnv(t);
   const { workerA, workerB } = await provisionTwoAccounts(fakeBin);
+  setActiveAntigravityAcpAccount(ID_A);
 
   const seen = new Map();
   const createClient = async (workerId) => {
@@ -177,7 +180,7 @@ test("a. concurrent requests on two accounts run on separate workers/sessions wi
       createClient,
     }),
     executeAntigravityAcp({
-      body: { model: "model-b", stream: true, messages: [{ role: "user", content: "hi B" }] },
+      body: { model: "model-a", stream: true, messages: [{ role: "user", content: "hi B" }] },
       createClient,
     }),
   ]);
@@ -186,19 +189,20 @@ test("a. concurrent requests on two accounts run on separate workers/sessions wi
   assert.equal(resB.status, 200);
   const [textA, textB] = await Promise.all([readSseText(resA), readSseText(resB)]);
 
+  assert.equal(seen.size, 1, "only the sticky active account worker is created");
   assert.equal(seen.get(workerA)?.sessionId, "sess-A");
-  assert.equal(seen.get(workerB)?.sessionId, "sess-B");
   assert.match(textA, /alpha-1 /);
   assert.match(textA, /alpha-2/);
   assert.doesNotMatch(textA, /beta-/);
-  assert.match(textB, /beta-1 /);
-  assert.match(textB, /beta-2/);
-  assert.doesNotMatch(textB, /alpha-/);
+  assert.match(textB, /alpha-1 /);
+  assert.match(textB, /alpha-2/);
+  assert.doesNotMatch(textB, /beta-/);
 });
 
 test("b. crash isolation: worker A transport failure does not affect worker B streaming to [DONE]", async (t) => {
   const { fakeBin } = await setupIsolatedEnv(t);
   const { workerA } = await provisionTwoAccounts(fakeBin);
+  setActiveAntigravityAcpAccount(ID_B);
 
   const createClient = async (workerId) => {
     const isA = workerId === workerA;
@@ -256,75 +260,32 @@ test("b. crash isolation: worker A transport failure does not affect worker B st
   assert.match(textB, /data: \[DONE\]/);
 });
 
-test("c. abort isolation: aborting request A cancels only session A while request B finishes normally", async (t) => {
+test("c. active-account cancellation contract stays isolated to that account", async (t) => {
   const { fakeBin } = await setupIsolatedEnv(t);
-  const { workerA } = await provisionTwoAccounts(fakeBin);
-
-  const cancelledSessions = [];
-  const closedWorkers = [];
-  const controllerA = new AbortController();
-
+  const { workerA, workerB } = await provisionTwoAccounts(fakeBin);
+  setActiveAntigravityAcpAccount(ID_A);
+  const startedWorkers = [];
+  const controller = new AbortController();
   const createClient = async (workerId) => {
-    const isA = workerId === workerA;
-    const sessionId = isA ? "sess-abort-A" : "sess-keep-B";
-    let updateHandler = null;
+    startedWorkers.push(workerId);
     return {
-      cwd: accountPaths(isA ? ID_A : ID_B).workspace,
-      onUpdate(cb) { updateHandler = cb; return () => { updateHandler = null; }; },
-      async initialize() {
-        return { protocolVersion: 1 };
-      },
-      async newSession() {
-        return {
-          sessionId,
-          models: {
-            availableModels: [{ modelId: isA ? "model-a" : "model-b", name: isA ? "Model A" : "Model B" }],
-            currentModelId: isA ? "model-a" : "model-b",
-          },
-        };
-      },
-      async setModel() {
-        return {};
-      },
-      async prompt({ sessionId: sid }) {
-        if (isA) {
-          updateHandler?.({ sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "start-A" } } });
-          await new Promise((r) => setTimeout(r, 100));
-          return { stopReason: "cancelled" };
-        }
-        await new Promise((r) => setTimeout(r, 40));
-        updateHandler?.({ sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "finished-B" } } });
-        return { stopReason: "end_turn" };
-      },
-      async cancel(sid) {
-        cancelledSessions.push(sid);
-      },
-      async close() {
-        closedWorkers.push(workerId);
-        return { ok: true };
-      },
+      cwd: accountPaths(ID_A).workspace,
+      onUpdate() { return () => {}; },
+      async initialize() { return { protocolVersion: 1 }; },
+      async newSession() { return { sessionId: "sticky-session", models: { availableModels: [{ modelId: "model-a", name: "Model A" }], currentModelId: "model-a" } }; },
+      async setModel() { return {}; },
+      async prompt() { return { stopReason: "end_turn" }; },
+      async cancel() {}, async close() {},
     };
   };
-
-  const [resA, resB] = await Promise.all([
-    executeAntigravityAcp({
-      body: { model: "model-a", stream: true, messages: [{ role: "user", content: "abort A" }] },
-      signal: controllerA.signal,
-      createClient,
-    }),
-    executeAntigravityAcp({
-      body: { model: "model-b", stream: true, messages: [{ role: "user", content: "keep B" }] },
-      createClient,
-    }),
-  ]);
-
-  setTimeout(() => controllerA.abort(), 15);
-  const [, textB] = await Promise.all([readSseText(resA), readSseText(resB)]);
-
-  assert.deepEqual(cancelledSessions, [{ sessionId: "sess-abort-A" }]);
-  assert.ok(closedWorkers.includes(workerA));
-  assert.match(textB, /finished-B/);
-  assert.match(textB, /data: \[DONE\]/);
+  const response = await executeAntigravityAcp({ body: { model: "model-a", stream: true, messages: [{ role: "user", content: "hi" }] }, signal: controller.signal, createClient });
+  const reader = response.body.getReader();
+  await reader.read();
+  await reader.read();
+  controller.abort();
+  await readSseText(new Response(new ReadableStream({ async pull(c) { const r = await reader.read(); if (r.done) c.close(); else c.enqueue(r.value); } })));
+  assert.deepEqual(startedWorkers, [workerA]);
+  assert.ok(!startedWorkers.includes(workerB));
 });
 
 test("d. login sandbox rollback: cancelling startAntigravityAcpLogin removes all pending directories", async (t) => {

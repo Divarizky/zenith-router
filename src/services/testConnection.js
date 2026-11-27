@@ -7,6 +7,8 @@ import { fetchLiveQuota, hasQuotaFetcher } from "./quota/index.js";
 import { getImporter, fetchProviderModels } from "./modelImport.js";
 import { proxyFetch } from "../executors/proxy.js";
 import { getExecutor, BaseExecutor } from "../executors/base.js";
+import { resolveActiveAccount } from "./antigravityAcp/policy.js";
+import { syncAntigravityAcpProfileHealth } from "./antigravityAcp/profiles.js";
 
 const TEST_TIMEOUT_MS = 10000;
 
@@ -37,6 +39,15 @@ export async function testConnection(providerId, options = {}) {
   }
 
   try {
+    if (providerId === "antigravity-acp") {
+      const active = resolveActiveAccount();
+      if (!active) return { ok: false, error: "Belum ada akun ACP aktif." };
+      const health = await syncAntigravityAcpProfileHealth(active.id);
+      return health.ok
+        ? { ok: true, details: "Worker ACP aktif sehat." }
+        : { ok: false, error: `Worker ACP tidak tersedia: ${health.reason}` };
+    }
+
     // 2. Provider yang memiliki kuota live (Codex, Claude, GitHub, Kiro, GLM, OpenRouter, dll)
     if (hasQuotaFetcher(provider.id) && connection) {
       const quota = await fetchLiveQuota(connection);

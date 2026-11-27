@@ -2499,7 +2499,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
               SIMPAN BATAS CONCURRENCY
             </button>
           </form>
-        </div>${isAcp ? renderAgyAcpControls({ accounts: acpProfiles, enabled: acpEnabled, autoSwitch: isAutoSwitchEnabled(), lastSwitch: getLastAntigravityAcpSwitch(), lang: currentLang }) : ""}`
+        </div>`
             : `
         <div>
           <div class="module-title-bar">
@@ -2542,6 +2542,8 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
         }
       </div>
     </div>
+
+    ${isAcp ? renderAgyAcpControls({ accounts: acpProfiles, enabled: acpEnabled, autoSwitch: isAutoSwitchEnabled(), lastSwitch: getLastAntigravityAcpSwitch(), lang: currentLang }) : ""}
 
     ${isAcp ? renderAgyAuthChannels({ accounts: acpProfiles, active: resolveActiveAccount(), lang: currentLang, notice: query.acp_notice }) : ""}
 

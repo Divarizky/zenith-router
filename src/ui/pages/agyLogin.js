@@ -216,6 +216,64 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
 export function renderAgyAcpControls({ enabled = false, autoSwitch = false, lastSwitch = null, accounts = listAntigravityAcpProfiles(), lang } = {}) {
   const tr = (key) => t(`agyAcp.${key}`, {}, lang);
   const selected = resolveActiveAccount()?.id;
-  const switchText = lastSwitch ? `${lastSwitch.from} → ${lastSwitch.to} · ${lastSwitch.bucket || "—"} · ${new Date(lastSwitch.at).toISOString()}` : "—";
-  return `<form action="${BACK}/policy" method="POST" style="display:grid;gap:10px"><strong>STICKY ACTIVE ACCOUNT</strong><label>${escapeHtml(tr("active"))}<select name="active_id" class="search-cli-input">${accounts.filter(a => a.enabled).map(a => `<option value="${escapeHtml(a.id)}" ${a.id === selected ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}</select></label><label><input type="checkbox" name="enabled" value="true" ${enabled ? "checked" : ""}> ${escapeHtml(tr("enable"))}</label><label><input type="checkbox" name="auto_switch" value="true" ${autoSwitch ? "checked" : ""}> ${escapeHtml(tr("auto_switch"))}</label><p class="hint">⚠ ${escapeHtml(tr("auto_switch_warning"))}</p><label><input type="checkbox" name="tos_ack" value="true"> ${escapeHtml(tr("tos_ack"))}</label><div>${escapeHtml(tr("last_switch"))}: ${escapeHtml(switchText)}</div><button class="btn-nb btn-nb-concurrency">SIMPAN KEBIJAKAN</button></form>`;
+  const switchText = lastSwitch ? `${lastSwitch.from} → ${lastSwitch.to} · ${lastSwitch.bucket || "—"} · ${new Date(lastSwitch.at).toISOString().slice(0, 19).replace("T", " ")} UTC` : "—";
+  return `<div class="card channel-strips-card" id="kebijakan-acp">
+    <div class="hw-screw screw-tl"></div>
+    <div class="hw-screw screw-tr"></div>
+    <div class="hw-screw screw-bl"></div>
+    <div class="hw-screw screw-br"></div>
+    <div class="block-header-strip">
+      <div class="block-header-title">
+        <span>KEBIJAKAN STICKY ACTIVE &amp; ANTI-TOS</span>
+        <span class="badge-tag">${enabled ? "ENABLED" : "DISABLED"}</span>
+        ${autoSwitch ? '<span class="badge-tag" style="background:#facc15;color:#000;">AUTO-SWITCH</span>' : ""}
+      </div>
+      <div class="block-header-sub">ROUTING POLICY</div>
+    </div>
+    <div style="padding: 16px 20px;">
+      <form action="${BACK}/policy" method="POST" style="margin: 0; display: grid; gap: 14px;">
+        <div style="display: grid; gap: 6px;">
+          <label for="acp-active-id" style="font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; font-weight: 800; text-transform: uppercase; color: var(--pd-label, #a1a1aa); letter-spacing: 0.05em;">
+            ${escapeHtml(tr("active"))}
+          </label>
+          <select id="acp-active-id" name="active_id" class="search-cli-input" style="width: 100%; max-width: 480px;">
+            ${accounts.filter(a => a.enabled).map(a => `<option value="${escapeHtml(a.id)}" ${a.id === selected ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}
+          </select>
+        </div>
+
+        <div style="display: grid; gap: 10px;">
+          <label style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; text-align: left;">
+            <input type="checkbox" name="enabled" value="true" class="nb-check" ${enabled ? "checked" : ""} />
+            <span style="font-size: 13px; font-weight: 600; color: var(--pd-text, #f4f4f6);">${escapeHtml(tr("enable"))}</span>
+          </label>
+
+          <label style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; text-align: left;">
+            <input type="checkbox" name="auto_switch" value="true" class="nb-check" ${autoSwitch ? "checked" : ""} />
+            <span style="font-size: 13px; font-weight: 600; color: var(--pd-text, #f4f4f6);">${escapeHtml(tr("auto_switch"))}</span>
+          </label>
+        </div>
+
+        <div style="border: 1.5px dashed #facc15; background: rgba(250, 204, 21, 0.08); padding: 10px 14px; font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; line-height: 1.5; color: var(--pd-text, #f4f4f6);">
+          <div style="font-weight: 800; color: #facc15; margin-bottom: 4px;">&#9888; PERINGATAN KEBIJAKAN TOS</div>
+          <div>${escapeHtml(tr("auto_switch_warning"))}</div>
+        </div>
+
+        <label style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; text-align: left;">
+          <input type="checkbox" name="tos_ack" value="true" class="nb-check" />
+          <span style="font-size: 12px; font-weight: 700; color: var(--pd-text, #f4f4f6);">${escapeHtml(tr("tos_ack"))}</span>
+        </label>
+
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; color: var(--pd-label, #a1a1aa);">
+          <span>${escapeHtml(tr("last_switch"))}:</span>
+          <span class="pill pill-muted" style="border-radius: 0; font-family: inherit; font-size: 11px; font-weight: 700;">${escapeHtml(switchText)}</span>
+        </div>
+
+        <div>
+          <button type="submit" class="btn-nb btn-nb-concurrency" style="padding: 8px 18px; font-size: 12px; font-weight: 800; text-transform: uppercase;">
+            SIMPAN KEBIJAKAN
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>`;
 }

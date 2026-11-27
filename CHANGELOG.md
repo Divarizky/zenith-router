@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- **Antigravity ACP unified catalog and sticky routing**: Dashboard now exposes per-account auth channels, manual active-account selection, opt-in ToS-acknowledged auto-switch, and per-bucket quota/model refresh. Model catalogs publish one base model with thinking tiers via `reasoning_effort`; deprecated thinking suffix aliases remain accepted but are no longer listed. Quota limits return per-bucket 429 metadata and ACP synchronization is on-demand only. See `docs/antigravity-acp.md`.
+
 Sinkronisasi katalog kini juga mencakup provider yang tidak punya daftar model gratis. Model bawaan yang sudah tidak ada di katalog provider berhenti ditawarkan, dan model yang muncul kembali otomatis dirutekan lagi.
 
 ### Perubahan

@@ -199,6 +199,14 @@ test("dashboard renders a per-account login control on the ACP provider and no G
   assert.match(html, /agy-acp-login/);
   assert.match(html, /antigravity-acp\/login\/start/);
   assert.match(html, /zrAgyAcpLogin/);
+  assert.match(html, /CATEGORY: OAUTH/);
+  assert.match(html, /id="akun"/);
+  assert.match(html, /id="batas"/);
+  assert.match(html, /Set Active/);
+  assert.match(html, /Gemini Models/);
+  assert.match(html, /Claude &amp; GPT models/);
+  assert.match(html, /Auto-switch on limit/);
+  assert.doesNotMatch(html, /name="auto_switch"[^>]*checked/);
   assert.match(html, new RegExp(ID));
   assert.doesNotMatch(html, /Login dengan Google/);
   assert.doesNotMatch(html, /zrAgyLoginStart/);

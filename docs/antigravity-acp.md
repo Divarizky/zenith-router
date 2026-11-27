@@ -8,7 +8,8 @@ The ACP integration is a separate local-agent route, not the existing Antigravit
 - Accounts are unlimited. Each account stores only a random 32-character hex `id`, a unique `name` (at most 40 characters, compared case-insensitively), and an `enabled` flag. List order is routing order. Duplicate ids or names, non-hex ids, and extra fields are rejected; dashboard input cannot choose a command, arguments, environment, credentials, or working directory.
 - Workers are always derived from accounts; there is no deployment worker map. Zenith auto-discovers a trusted `agy_acp_server`/`agy_acp_server.par` executable (POSIX: executable, not group/other-writable, with a non-writable parent directory) and derives one worker per account (`agy-worker-<id>`) with isolated `home`, `appdata`, and `workspace` directories under `~/.config/zenith-router/acp/<id>/`, mode `0700`, rejecting symlinked or non-directory paths. Each worker runs with `HOME` (and `USERPROFILE`/`APPDATA` on Windows) set to its own folder, `GEMINI_HOME=<home>/.gemini`, and `AGY_ACP_FORCE_FILE_STORAGE=1`, so the Agy token stays in `<home>/.gemini/antigravity-acp/acp_token.json` of that account only. Zenith does not read tokens/keyrings, switch OS users, or claim isolation has been verified. A leftover `antigravity-acp-workers.json` from the earlier preview is ignored.
 - A trusted server-side adapter maps the configured worker ID to a pre-provisioned local worker. The adapter must negotiate ACP v1 explicitly. Zenith sends text-only chat prompts, supports non-streaming JSON and OpenAI-compatible SSE text deltas (bounded to 1 MiB), and rejects tools, generation options, and multimodal content. Filesystem, terminal, and permission requests are denied by the adapter. No quota-based retry or generic Zenith account/model/combo fallback is enabled; only the narrowly documented pre-dispatch worker selection below applies.
-- Another account may be tried only after local preflight confirms an account is unavailable, `needs_login`, or limited, or ACP returns the coded `-32000` authentication-required error during initialize/session setup, before `session/prompt`. Any prompt error/disconnect is an unknown outcome and is not replayed.
+- Routing uses one **Sticky Active Account**. Every request goes only to the selected active account; there is no round-robin or per-request failover. Pre-dispatch errors are returned directly (`401 acp_active_account_needs_login`, `503 acp_active_account_unavailable`, or `404 model_not_found`). Prompt errors/disconnects are never replayed.
+- **Auto-switch on limit** is opt-in and off by default. Enabling it requires explicit ToS-risk acknowledgement. Only a real limit response from a running turn can switch the sticky account, at most once per bucket/window; `/usage` probes do not switch, and the limited request is never replayed. Manual account activation remains available.
 - Client cancellation uses ACP v1 `session/cancel` with the active `sessionId`. Usage is not reported because the supported ACP surface does not provide a verified Zenith usage contract.
 
 The `/v1/chat/completions` ACP path is intercepted before generic HTTP routing so generic status-based account/model/combo fallback does not reinterpret ACP errors. Streaming emits deltas before `session/prompt` resolves, followed by a finish chunk and `[DONE]`; post-dispatch failures emit a generic SSE error frame and are never replayed. Abort during initialize/session setup prevents prompt dispatch. Abort/disconnect after dispatch sends `session/cancel` and closes the worker transport. Unsupported tools, generation options, and non-text message content fail with a 400 response rather than being silently dropped.
@@ -19,7 +20,7 @@ The `/v1/chat/completions` ACP path is intercepted before generic HTTP routing s
 - A listed account whose token file is missing is `needs_login` and is not selected for requests until its login has been verified again with its **Login** button.
 - Login state is read from the presence of a non-empty `acp_token.json` in the account folder. Zenith never reads the file contents.
 - Removing an account deletes `acp_token.json` and `acp_business_token.json`, then the account folder, then the list entry. It is refused while a request or login uses the account.
-- When Agy answers with the "Usage Limit Reached" text, the account is marked limited in memory until the reset time Agy reported, or for 5 hours when none was reported. Limited accounts are skipped for new requests and become eligible again after the reset. The request that hit the limit is never replayed on another account, because the limit text arrives after `session/prompt`.
+- Quota is tracked per bucket (`gemini`, `claude_gpt`, and other upstream group slugs). A limit in one bucket does not block other buckets on the same account. A request to a limited bucket returns HTTP `429` with `error.code: acp_usage_limit`, `bucket`, ISO `reset_at`, and `Retry-After`; a stream emits the corresponding SSE error frame. The request that hit the limit is never replayed.
 
 ## Browser login MVP
 
@@ -39,7 +40,20 @@ Automated tests use fake child processes and offline ACP fixtures only. Before r
 
 ## Model catalog and selection
 
-- Each account's catalog is read from `session/new` (at login verification and on every request session): `configOptions` with category `model` and type `select` first, otherwise legacy `models.availableModels`. Nothing is invented; an unrecognised shape gives no models.
-- Catalogs are stored per account id (setting `antigravity_acp_model_catalog`, no secrets), survive restarts, are replaced on refresh, and are dropped when the account is removed. `/v1/models` lists the union over enabled, logged-in accounts.
-- A request routes to an account whose catalog has the model (unknown catalogs are checked on the live session). Before `session/prompt`, Zenith calls `session/set_config_option` (config option catalogs) or `session/set_model` (legacy). No default model is used silently; a missing model gives 404, a missing catalog 502, and the prompt is never sent or replayed in those cases.
+- Each account catalog is read from `session/new` (login, chat, Check Quota, or Refresh Models) and stored per account in `antigravity_acp_model_catalog`. Models are normalized to one entry per base model; thinking tiers are metadata, not separate advertised model ids. `/v1/models` reports supported tiers as `thinking_levels` and the default as `default_thinking_level`.
+- Canonical requests use `agy-acp/<base>` with `reasoning_effort` (or `reasoning.effort`) to select a supported thinking level. Unsupported requested levels clamp downward only; effort for models with no thinking tiers is ignored. Legacy `agy-acp/<base>-low|medium|high|xhigh` suffixes remain accepted as deprecated aliases, but are absent from `/v1/models`; explicit effort takes precedence over a suffix.
+- A request is checked against the active account catalog (unknown catalogs are checked on the live session). Before `session/prompt`, Zenith calls the relevant ACP model/thinking config. No default model is silently substituted; a missing model gives 404, a missing catalog 502, and prompt is not sent in those cases.
 - In the dashboard ACP is shown under the OAuth/login group only; the provider stays `noAuth`/`free` in the registry and uses no OAuth flow.
+
+### On-demand synchronization triggers
+
+| Trigger | Model catalog | `/usage` quota probe |
+|---|---|---|
+| Verified login | Yes | Yes, once after account commit |
+| Actual chat session | Yes, including learned thinking tiers | No; actual limit responses update quota passively |
+| Check Quota button | Yes | Yes |
+| Refresh Models button | Yes | No |
+| Periodic quota scheduler | No | No (ACP excluded) |
+| Manual bulk quota refresh | Active account only | Active account only |
+
+Check Quota is rate-limited in the dashboard to one action per account per 30 seconds.

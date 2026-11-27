@@ -47,7 +47,8 @@ import {
   getOpencodeScopedPoolIds,
 } from "../../services/proxyPools.js";
 import { escapeHtml } from "../html.js";
-import { renderAgyAccountsCard } from "./agyLogin.js";
+import { renderAgyAuthChannels, renderAgyAcpControls } from "./agyLogin.js";
+import { getLastAntigravityAcpSwitch, isAutoSwitchEnabled, resolveActiveAccount } from "../../services/antigravityAcp/policy.js";
 import { getSetting, setSetting, deleteSetting } from "../../services/settings.js";
 import { getProviderIconPath } from "../assets.js";
 import { t, DEFAULT_LANGUAGE } from "../i18n/index.js";
@@ -917,9 +918,10 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
 
   const alias = primaryAlias(p);
   const acpProfiles = p.id === "antigravity-acp" ? listAntigravityAcpProfiles() : [];
-  const acpEnabled = p.id === "antigravity-acp" && isAntigravityAcpEnabled();
+  const isAcp = p.accountSource === "acp";
+  const acpEnabled = isAcp && isAntigravityAcpEnabled();
   const accounts = getConnections(p.id);
-  const stats = accountStats(accounts);
+  const stats = isAcp ? { total: acpProfiles.length, healthy: acpProfiles.filter(a => a.status === "ready" || a.status === "limited").length } : accountStats(accounts);
   // Snapshot at render time; the dashboard has no polling loop.
   const traffic = getProviderTraffic(p.id);
   const trafficByAccount = new Map(traffic.accounts.map((account) => [account.id, account]));
@@ -948,6 +950,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
   const globalConcurrency = Number(getSetting("max_account_concurrency", "2")) || 2;
   const effectiveConcurrency = Number(concurrencySetting) || declaredConcurrency || globalConcurrency;
   const concurrencyPlaceholder = declaredConcurrency || globalConcurrency;
+  if (isAcp) { traffic.inFlight = acpProfiles.reduce((n, a) => n + (a.inFlight || 0), 0); traffic.cap = effectiveConcurrency * Math.max(1, acpProfiles.filter(a => a.enabled).length); traffic.serialTurns = true; }
   // A provider that holds its slot for a whole turn declares its own ceiling,
   // so the hint must not promise the generic 30s it no longer uses.
   const queueTimeoutMs = resolveProviderQueueTimeout(p.id);
@@ -1020,6 +1023,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
     )}" class="nb-check row-check" />`;
 
     const categories = ["all"];
+    if (isAcp && capabilities?.bucket) categories.push(capabilities.bucket);
     if (isFree) categories.push("free");
     if (capabilities?.thinking || capabilities?.reasoning) categories.push("thinking");
     if (capabilities?.vision) categories.push("vision");
@@ -1036,7 +1040,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
           <td class="select-cell" style="width: 32px;">${selectCell}</td>
           <td><code>${escapeHtml(alias)}/${escapeHtml(modelId)}</code>${capabilityIcons(capabilities)}${capBadges.join("")}</td>
           <td>${escapeHtml(name || modelId)}${isFree ? ` <span class="tag-fusion tag-free">Gratis</span>` : ""}</td>
-          <td>${SOURCE_CELL[source]}</td>
+          ${isAcp ? `<td>${(capabilities?.thinking_levels || []).map(level => `<span class="pill ${level === capabilities?.default_thinking_level ? "pill-success" : ""}">${escapeHtml(level)}</span>`).join(" ") || "—"}</td><td>${escapeHtml(capabilities?.bucket || "—")}</td><td>${escapeHtml(capabilities?.availability === "active_account" ? "1/1" : "0/1")}</td>` : `<td>${SOURCE_CELL[source]}</td>`}
           <td>${disabled ? `<span class="tag-status tag-status-cooldown">NONAKTIF</span>` : `<span class="tag-status tag-status-operational">AKTIF</span>`}</td>
           <td style="text-align: right;">
             <div style="display: inline-flex; align-items: center; gap: 8px;">
@@ -1063,7 +1067,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
   };
 
   const modelRows = [
-    ...builtInModels.map((m) => modelRow(m.id, m.name, m.source, null, m.source === "synced", m.capabilities)),
+    ...builtInModels.map((m) => modelRow(m.id, m.name, m.source, null, m.source === "synced", { ...(m.capabilities || {}), thinking_levels: m.thinkingLevels || m.capabilities?.thinking_levels, default_thinking_level: m.defaultLevel, bucket: m.bucket, availability: m.availability })),
     ...importedModels.map((m) => modelRow(m.model_id, m.name, "imported", null, m.is_free === 1, resolveCapabilities(m.model_id))),
     ...customModels.map((m) => modelRow(m.model_id, m.name, "custom", m.id, false, resolveCapabilities(m.model_id))),
   ].join("");
@@ -1079,7 +1083,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
   const visionCount = allModelsList.filter((m) => m.caps?.vision).length;
   const customCount = allModelsList.filter((m) => m.custom).length;
 
-  const importModal = importModes.length > 0
+  const importModal = !isAcp && importModes.length > 0
     ? `
     <div class="modal-backdrop" id="import-models-modal">
       <div class="modal">
@@ -2345,7 +2349,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
       <a href="/dashboard/providers" class="back-link">&larr; Back to Providers Overview</a>
       <nav class="detail-subnav section-anchors" aria-label="Navigasi section" style="display: flex; gap: 6px; flex-wrap: wrap;">
         <a href="#ringkasan" class="anchor-pill">Chassis</a>
-        <a href="#akun" class="anchor-pill">Auth Channels (${p.noAuth ? "0" : accounts.length})</a>
+        <a href="#akun" class="anchor-pill">AUTH CHANNELS (${isAcp ? acpProfiles.length : p.noAuth ? "0" : accounts.length})</a>
         <a href="#batas" class="anchor-pill">Batas &amp; Rotasi</a>
         <a href="#model" class="anchor-pill">Model Fleet (${totalModels})</a>
       </nav>
@@ -2378,23 +2382,23 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
               <div class="chassis-meta-line">
                 <span>PREFIX: <code>${escapeHtml(alias)}/</code></span>
                 <span>&middot;</span>
-                <span>CATEGORY: ${p.category === "custom" ? "CUSTOM" : p.category === "free" ? "GRATIS" : p.category === "oauth" ? "OAUTH" : "API KEY"}</span>
+                <span>CATEGORY: ${escapeHtml(displayCategory(p).toUpperCase())}</span>
                 <span>&middot;</span>
-                <span class="chassis-node-status">NODE: ${p.noAuth ? "NO-AUTH READY" : `${stats.healthy}/${stats.total} ACTIVE`}</span>
+                <span class="chassis-node-status">NODE: ${isAcp ? `${stats.healthy}/${stats.total} ACTIVE` : p.noAuth ? "NO-AUTH READY" : `${stats.healthy}/${stats.total} ACTIVE`}</span>
               </div>
             </div>
           </div>
 
           <div class="chassis-actions-top" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
             ${
-              !p.noAuth
+              (!p.noAuth || isAcp)
                 ? `<form action="/dashboard/providers/test-connection" method="POST" style="display:inline;margin:0;">
                   <input type="hidden" name="provider" value="${id}" />
                   <button type="submit" class="btn-nb">&#9889; Uji Koneksi</button>
                 </form>`
                 : ""
             }
-            ${p.noAuth ? "" : `<button type="button" class="btn-nb btn-nb-primary" onclick="openModal('add-account-modal')">+ Tambah Akun</button>`}
+            ${isAcp ? `<button type="button" class="btn-nb btn-nb-primary" ${acpProfiles[0] ? `data-open="Login" data-hint="Login" data-hint-code="Login" data-cancel="Batal" data-waiting="Menunggu" data-callback-failed="Gagal" data-failed="Gagal" data-invalid="Tidak valid" data-placeholder="Kode" data-submit="Kirim"` : ""} onclick="zrAgyAcpLogin('', this)">+ Tambah Akun</button>` : p.noAuth ? "" : `<button type="button" class="btn-nb btn-nb-primary" onclick="openModal('add-account-modal')">+ Tambah Akun</button>`}
             ${
               p.isCustom
                 ? `<form action="/dashboard/providers/custom/delete" method="POST" style="display:inline;margin:0;" data-confirm="Hapus custom provider ini beserta semua akun dan modelnya?">
@@ -2431,7 +2435,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
 
           <div class="telemetry-cell">
             <div class="telemetry-label">
-              <span>EGRESS TOPOLOGY</span>
+              <span>${isAcp ? "WORKER ISOLATION" : "EGRESS TOPOLOGY"}</span>
               <span>${activePoolCount > 0 ? `${activePoolCount} POOLS` : "DIRECT"}</span>
             </div>
             <div class="telemetry-value">
@@ -2448,7 +2452,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
           <div class="telemetry-cell">
             <div class="telemetry-label">
               <span>MODEL DIRECTORY</span>
-              <span>${p.freeModelSync || p.catalogRefresh ? "SYNCED" : "STATIC"}</span>
+              <span>${isAcp ? (acpProfiles.find(a => a.active)?.catalogSyncedAt ? "SYNCED" : "PENDING") : p.freeModelSync || p.catalogRefresh ? "SYNCED" : "STATIC"}</span>
             </div>
             <div class="telemetry-value">${totalModels} Model</div>
           </div>
@@ -2463,7 +2467,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
         <div class="hw-screw screw-br"></div>
 
         ${
-          !p.noAuth
+          (!p.noAuth || isAcp)
             ? `
         <div>
           <div class="module-title-bar">
@@ -2495,7 +2499,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
               SIMPAN BATAS CONCURRENCY
             </button>
           </form>
-        </div>`
+        </div>${isAcp ? renderAgyAcpControls({ accounts: acpProfiles, enabled: acpEnabled, autoSwitch: isAutoSwitchEnabled(), lastSwitch: getLastAntigravityAcpSwitch(), lang: currentLang }) : ""}`
             : `
         <div>
           <div class="module-title-bar">
@@ -2539,7 +2543,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
       </div>
     </div>
 
-    ${p.id === "antigravity-acp" ? renderAgyAccountsCard({ accounts: acpProfiles, enabled: acpEnabled, lang: currentLang, notice: query.acp_notice }) : ""}
+    ${isAcp ? renderAgyAuthChannels({ accounts: acpProfiles, active: resolveActiveAccount(), lang: currentLang, notice: query.acp_notice }) : ""}
 
     ${p.id !== "antigravity-acp" ? `
     <!-- SECTION 2: ACCOUNTS ROSTER (CHANNEL STRIPS) -->
@@ -2590,7 +2594,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
         </div>
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
           ${
-            hasImported
+            !isAcp && hasImported
               ? `<form action="/dashboard/providers/models/import/clear" method="POST" style="margin: 0;" data-confirm="Hapus semua model hasil import?">
             <input type="hidden" name="provider" value="${id}" />
             <button type="submit" class="btn-nb btn-nb-danger" style="padding: 5px 12px; font-size: 11px;">Bersihkan Impor</button>
@@ -2605,8 +2609,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
           </form>`
               : ""
           }
-          ${importModes.length > 0 ? `<button type="button" class="btn-nb" style="padding: 5px 12px; font-size: 11px;" onclick="openModal('import-models-modal')">Import Models</button>` : ""}
-          <button type="button" class="btn-nb btn-nb-neon" style="padding: 5px 12px; font-size: 11px;" onclick="openModal('add-model-modal')">+ Add Custom Model</button>
+          ${isAcp ? `<form action="/dashboard/providers/antigravity-acp/accounts/refresh-models" method="POST"><input type="hidden" name="id" value="${escapeHtml(resolveActiveAccount()?.id || "")}"><button class="btn-nb">↻ Refresh Models (${escapeHtml(resolveActiveAccount()?.name || "akun aktif")})</button></form>` : `${importModes.length > 0 ? `<button type="button" class="btn-nb" style="padding: 5px 12px; font-size: 11px;" onclick="openModal('import-models-modal')">Import Models</button>` : ""}<button type="button" class="btn-nb btn-nb-neon" style="padding: 5px 12px; font-size: 11px;" onclick="openModal('add-model-modal')">+ Add Custom Model</button>`}
         </div>
       </div>
 
@@ -2629,7 +2632,8 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
           <input type="text" id="model-filter-input" placeholder="$ filter model route..." class="search-cli-input" style="width: 100%;" oninput="filterModelsTable()" />
         </div>
         <div class="filter-pills-row">
-          <button type="button" class="filter-pill active" data-cat-filter="all" onclick="setCategoryFilter('all', this)">Semua (${totalModels})</button>
+          <button type="button" class="filter-pill active" data-cat-filter="all" onclick="setCategoryFilter('all', this)">${isAcp ? "ALL" : `Semua (${totalModels})`}</button>
+          ${isAcp ? `<button type="button" class="filter-pill" data-cat-filter="thinking" onclick="setCategoryFilter('thinking', this)">THINKING</button><button type="button" class="filter-pill" data-cat-filter="vision" onclick="setCategoryFilter('vision', this)">VISION</button><button type="button" class="filter-pill" data-cat-filter="gemini" onclick="setCategoryFilter('gemini', this)">GEMINI</button><button type="button" class="filter-pill" data-cat-filter="claude_gpt" onclick="setCategoryFilter('claude_gpt', this)">CLAUDE &amp; GPT</button>` : ""}
           ${freeCount > 0 ? `<button type="button" class="filter-pill" data-cat-filter="free" onclick="setCategoryFilter('free', this)">Gratis (${freeCount})</button>` : ""}
           ${thinkingCount > 0 ? `<button type="button" class="filter-pill" data-cat-filter="thinking" onclick="setCategoryFilter('thinking', this)">Reasoning (${thinkingCount})</button>` : ""}
           ${visionCount > 0 ? `<button type="button" class="filter-pill" data-cat-filter="vision" onclick="setCategoryFilter('vision', this)">Vision (${visionCount})</button>` : ""}
@@ -2660,7 +2664,8 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
               </th>
               <th>MODEL ID &amp; CAPABILITIES</th>
               <th>NAMA RESMI</th>
-              <th>SUMBER</th>
+              <th>${isAcp ? "THINKING" : "SUMBER"}</th>
+              ${isAcp ? "<th>BUCKET</th><th>AKUN</th>" : ""}
               <th>STATUS</th>
               <th style="text-align: right;">SWITCH OPERASIONAL</th>
             </tr>
@@ -2672,9 +2677,9 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
 
     ${p.noAuth ? "" : renderAddAccountModal(p)}
 
-    ${importModal}
+    ${!isAcp ? importModal : ""}
 
-    <div class="modal-backdrop" id="add-model-modal">
+    ${!isAcp ? `<div class="modal-backdrop" id="add-model-modal">
       <div class="modal">
         <h3>Add Custom Model</h3>
         <form action="/dashboard/providers/models/custom/add" method="POST">
@@ -2694,7 +2699,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
           </div>
         </form>
       </div>
-    </div>
+    </div>` : ""}
 
     <script>
       var currentConcurrency = ${effectiveConcurrency};
@@ -2852,7 +2857,7 @@ export async function handleSaveAntigravityAcp(c) {
 export async function handleSetProviderConcurrency(c) {
   const body = await c.req.parseBody();
   const provider = getProvider(String(body.provider || "").trim());
-  if (!provider || provider.noAuth) return c.redirect("/dashboard/providers");
+  if (!provider || (provider.noAuth && provider.accountSource !== "acp")) return c.redirect("/dashboard/providers");
 
   const raw = String(body.concurrency ?? "").trim();
   const key = `provider_concurrency:${provider.id}`;

@@ -11,6 +11,9 @@ import {
   renameAntigravityAcpAccount,
 } from "../../services/antigravityAcp/profiles.js";
 import { inspectAntigravityAcpAccountQuota } from "../../services/antigravityAcp/quota.js";
+import { isValidAccountId } from "../../services/antigravityAcp/accounts.js";
+import { setActiveAntigravityAcpAccount, setAutoSwitch, getLastAntigravityAcpSwitch, isAutoSwitchEnabled, resolveActiveAccount } from "../../services/antigravityAcp/policy.js";
+import { isAntigravityAcpEnabled, setAntigravityAcpEnabled } from "../../services/antigravityAcp/profiles.js";
 import { escapeHtml } from "../html.js";
 import { t } from "../i18n/index.js";
 
@@ -86,20 +89,44 @@ export async function handleAgyAccountRemove(c) {
   return c.redirect(`${BACK}?acp_notice=${code}`);
 }
 
+const checkedAt = new Map();
 export async function handleAgyAccountCheckQuota(c) {
   const body = await input(c);
   const id = typeof body.id === "string" ? body.id : "";
-  if (id) {
-    try {
-      await inspectAntigravityAcpAccountQuota(id, { force: true });
-    } catch (err) {
-      console.error(`[zenith] ACP Quota inspect failed for ${id}:`, err.message);
-    }
-  }
-  return c.redirect(`${BACK}?acp_notice=quota_checked`);
+  if (!isValidAccountId(id)) return c.redirect(`${BACK}?acp_notice=err_generic`);
+  if (Date.now() - (checkedAt.get(id) || 0) < 30000) return c.redirect(`${BACK}?acp_notice=err_rate`);
+  checkedAt.set(id, Date.now());
+  try {
+    const result = await inspectAntigravityAcpAccountQuota(id, { mode: "both", force: true });
+    return c.redirect(`${BACK}?acp_notice=${result?.status === "unknown" ? "err_generic" : "quota_checked"}`);
+  } catch (err) { console.error(`[zenith] ACP Quota inspect failed for ${id}:`, err.message); }
+  return c.redirect(`${BACK}?acp_notice=err_generic`);
+}
+export async function handleAgyAccountActivate(c) {
+  const body = await input(c);
+  const id = typeof body.id === "string" ? body.id : "";
+  if (!isValidAccountId(id)) return c.redirect(`${BACK}?acp_notice=err_generic`);
+  return c.redirect(`${BACK}?acp_notice=${setActiveAntigravityAcpAccount(id) ? "activated" : "err_generic"}`);
+}
+export async function handleAgyAccountRefreshModels(c) {
+  const body = await input(c); const id = typeof body.id === "string" ? body.id : "";
+  if (!isValidAccountId(id)) return c.redirect(`${BACK}?acp_notice=err_generic`);
+  try {
+    const result = await inspectAntigravityAcpAccountQuota(id, { mode: "models", force: true });
+    return c.redirect(`${BACK}?acp_notice=${result?.status === "unknown" ? "err_generic" : "models_refreshed"}`);
+  } catch (err) { console.error(`[zenith] ACP model refresh failed for ${id}:`, err.message); return c.redirect(`${BACK}?acp_notice=err_generic`); }
+}
+export async function handleAgyAcpPolicy(c) {
+  const body = await input(c);
+  const enabled = body.enabled === "true" || body.enabled === "on";
+  const autoSwitch = body.auto_switch === "true" || body.auto_switch === "on";
+  if (body.active_id && !setActiveAntigravityAcpAccount(String(body.active_id))) return c.redirect(`${BACK}?acp_notice=err_generic`);
+  if (autoSwitch && !(body.tos_ack === "true" || body.tos_ack === "on")) return c.redirect(`${BACK}?acp_notice=err_tos_ack`);
+  if (!setAntigravityAcpEnabled(enabled) || !setAutoSwitch(autoSwitch, { acknowledged: autoSwitch && (body.tos_ack === "true" || body.tos_ack === "on") })) return c.redirect(`${BACK}?acp_notice=err_generic`);
+  return c.redirect(`${BACK}?acp_notice=policy_saved`);
 }
 
-const NOTICE_CODES = new Set(["added", "relogin", "removed", "renamed", "quota_checked", "err_name", "err_busy", "err_generic"]);
+const NOTICE_CODES = new Set(["added", "relogin", "removed", "renamed", "quota_checked", "activated", "models_refreshed", "policy_saved", "err_tos_ack", "err_rate", "err_name", "err_busy", "err_generic"]);
 
 const LOGIN_SCRIPT = String.raw`
 <script>
@@ -162,67 +189,33 @@ const LOGIN_SCRIPT = String.raw`
 })();
 </script>`;
 
-export function renderAgyAccountsCard({ accounts = listAntigravityAcpProfiles(), enabled = false, lang, notice } = {}) {
+export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(), active, lang, notice } = {}) {
   const tr = (key) => t(`agyAcp.${key}`, {}, lang);
-  const noticeKey = NOTICE_CODES.has(notice) ? notice : null;
   const loginAttrs = `data-open="${escapeHtml(tr("open_login"))}" data-hint="${escapeHtml(tr("login_hint"))}" data-hint-code="${escapeHtml(tr("login_hint_code"))}" data-cancel="${escapeHtml(tr("cancel"))}" data-waiting="${escapeHtml(tr("login_waiting"))}" data-callback-failed="${escapeHtml(tr("callback_failed"))}" data-failed="${escapeHtml(tr("login_failed"))}" data-invalid="${escapeHtml(tr("invalid_code"))}" data-placeholder="${escapeHtml(tr("code_placeholder"))}" data-submit="${escapeHtml(tr("submit_code"))}"`;
+  const bucketRow = (account, key, label) => {
+    const windows = (account.quota?.windows || []).filter((w) => w.groupKey === key);
+    const reset = account.buckets?.[key];
+    return `<div><strong>${escapeHtml(label)}</strong> ${windows.map((w) => `${escapeHtml(w.bucket)} <progress max="100" value="${Math.max(0, Math.min(100, w.remainingPercent))}"></progress> ${Math.round(w.remainingPercent)}%`).join(" · ") || "—"}${reset ? ` <b>LIMITED s/d ${escapeHtml(new Date(reset).toISOString())}</b>` : ""}</div>`;
+  };
   const rows = accounts.map((account) => {
     const status = STATUS_KEYS[account.status] ? account.status : "unavailable";
-    const resetAt = account.limitedUntil || account.quota?.resetAt || null;
-    const until = resetAt ? ` ${escapeHtml(tr("limited_until"))} ${escapeHtml(new Date(resetAt).toISOString().slice(0, 16).replace("T", " "))} UTC` : "";
-    const quotaBadge = account.quota?.status && account.quota.status !== status
-      ? ` (${escapeHtml(account.quota.status)})`
-      : "";
-    const windowsSummary = Array.isArray(account.quota?.windows) && account.quota.windows.length > 0
-      ? `<span class="pill pill-info" style="border-radius: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 700;" title="${escapeHtml(account.quota.windows.map((w) => `${w.label}: ${Math.round(w.remainingPercent)}%`).join(" | "))}">${escapeHtml(account.quota.windows.map((w) => `${w.bucket.replace(/Limit/i, "").trim()}: ${Math.round(w.remainingPercent)}%`).join(" · "))}</span>`
-      : "";
-    const dataAttrs = `data-open="${escapeHtml(tr("open_login"))}" data-hint="${escapeHtml(tr("login_hint"))}" data-hint-code="${escapeHtml(tr("login_hint_code"))}" data-cancel="${escapeHtml(tr("cancel"))}" data-waiting="${escapeHtml(tr("login_waiting"))}" data-callback-failed="${escapeHtml(tr("callback_failed"))}" data-failed="${escapeHtml(tr("login_failed"))}" data-invalid="${escapeHtml(tr("invalid_code"))}" data-placeholder="${escapeHtml(tr("code_placeholder"))}" data-submit="${escapeHtml(tr("submit_code"))}"`;
-    return `<div class="acp-worker-row" style="display:grid;grid-template-columns:minmax(0,1fr) auto auto auto auto;gap:12px;align-items:center;">
-      <form action="${BACK}/accounts/rename" method="POST" style="margin:0;display:flex;gap:6px;align-items:center;">
-        <input type="hidden" name="id" value="${escapeHtml(account.id)}" />
-        <input name="name" value="${escapeHtml(account.name)}" maxlength="40" required autocomplete="off" aria-label="${escapeHtml(tr("rename"))}" class="search-cli-input acp-worker-input" style="min-width:0;" />
-        <button type="submit" class="btn-nb">${escapeHtml(tr("rename"))}</button>
-      </form>
-      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-        <span class="pill pill-muted" style="border-radius: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 800; text-transform: uppercase;">${escapeHtml(tr(STATUS_KEYS[status]))}${until}${quotaBadge}</span>
-        ${windowsSummary}
-      </div>
-      <form action="${BACK}/accounts/check-quota" method="POST" style="margin:0;">
-        <input type="hidden" name="id" value="${escapeHtml(account.id)}" />
-        <button type="submit" class="btn-nb" title="Cek Kuota Terkini">&#8635; Quota</button>
-      </form>
-      <button type="button" class="btn-nb" ${dataAttrs} onclick="zrAgyAcpLogin('${escapeHtml(account.id)}', this)">${escapeHtml(tr("login"))}</button>
-      <form action="${BACK}/accounts/remove" method="POST" onsubmit="return confirm(this.dataset.confirm)" data-confirm="${escapeHtml(tr("remove_confirm"))}" style="margin:0;">
-        <input type="hidden" name="id" value="${escapeHtml(account.id)}" />
-        <button type="submit" class="btn-nb">${escapeHtml(tr("remove"))}</button>
-      </form>
-    </div>`;
+    return `<article class="acp-worker-row" style="display:grid;gap:10px;padding:14px;border-bottom:1px solid var(--border);">
+      <header style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><strong>${escapeHtml(account.name)}</strong> <span>${escapeHtml(tr(STATUS_KEYS[status]))} · ${escapeHtml(account.quota?.planType || "—")} · ${account.modelCount || 0} models · ${account.catalogSyncedAt ? escapeHtml(new Date(account.catalogSyncedAt).toISOString()) : "PENDING"}</span>
+      ${account.active ? `<b>[${escapeHtml(tr("active")).toUpperCase()}]</b>` : `<form action="${BACK}/accounts/activate" method="POST"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button class="btn-nb">${escapeHtml(tr("set_active"))}</button></form>`}
+      <form action="${BACK}/accounts/check-quota" method="POST"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button class="btn-nb">[↻ ${escapeHtml(tr("check_quota"))}]</button></form>
+      <form action="${BACK}/accounts/refresh-models" method="POST"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button class="btn-nb">[↻ ${escapeHtml(tr("refresh_models"))}]</button></form></header>
+      ${bucketRow(account, "gemini", tr("bucket_gemini"))}${bucketRow(account, "claude_gpt", tr("bucket_claude_gpt"))}
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><form action="${BACK}/accounts/rename" method="POST"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><input name="name" value="${escapeHtml(account.name)}" maxlength="40" required><button class="btn-nb">${escapeHtml(tr("rename"))}</button></form>
+      <button class="btn-nb" ${loginAttrs} onclick="zrAgyAcpLogin('${escapeHtml(account.id)}', this)">${escapeHtml(tr("login"))}</button>
+      <form action="${BACK}/accounts/remove" method="POST" data-confirm="${escapeHtml(tr("remove_confirm"))}"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button class="btn-nb">${escapeHtml(tr("remove"))}</button></form></div></article>`;
   }).join("") || `<p class="hint">${escapeHtml(tr("empty"))}</p>`;
-  return `
-    <div class="card channel-strips-card" id="acp-workers">
-      <div class="hw-screw screw-tl"></div>
-      <div class="hw-screw screw-tr"></div>
-      <div class="hw-screw screw-bl"></div>
-      <div class="hw-screw screw-br"></div>
-      <div class="block-header-strip">
-        <div class="block-header-title"><img src="/providers/antigravity-acp.png" alt="" width="22" height="22" /><span>${escapeHtml(tr("title"))}</span><span class="badge-tag">PREVIEW</span></div>
-        <div class="block-header-sub">${escapeHtml(tr("hint"))}</div>
-      </div>
-      <div style="padding: 16px 20px; display: grid; gap: 14px;">
-        ${noticeKey ? `<p class="hint">${escapeHtml(tr(noticeKey))}</p>` : ""}
-        <form action="${BACK}" method="POST" style="margin:0;">
-          <label class="acp-check-label" style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;">
-            <input type="checkbox" name="enabled" value="true" class="nb-check" style="width: 18px; height: 18px; min-width: 18px; flex-shrink: 0; margin: 0;" ${enabled ? "checked" : ""} onchange="this.form.submit()" />
-            <span>${escapeHtml(tr("enable"))}</span>
-          </label>
-        </form>
-        ${rows}
-        <div id="agy-acp-login" hidden></div>
-        <section class="rack-chassis" style="padding:14px;border:2px solid var(--border);display:grid;gap:10px;">
-          <strong>${escapeHtml(tr("add_title"))}</strong>
-          <p class="hint">${escapeHtml(tr("add_hint"))}</p>
-          <button type="button" class="btn-nb" ${loginAttrs} onclick="zrAgyAcpLogin('', this)">${escapeHtml(tr("add_via_agy"))}</button>
-        </section>
-      </div>
-    </div>${LOGIN_SCRIPT}`;
+  const noticeKey = NOTICE_CODES.has(notice) ? notice : null;
+  return `<div class="card channel-strips-card" id="akun"><div class="block-header-strip"><div class="block-header-title">AUTH CHANNELS (${accounts.length})</div><div class="block-header-sub">STICKY ACTIVE</div></div>${noticeKey ? `<p class="hint">${escapeHtml(tr(noticeKey))}</p>` : ""}${rows}<div id="agy-acp-login" hidden></div><button type="button" class="btn-nb" ${loginAttrs} onclick="zrAgyAcpLogin('', this)">${escapeHtml(tr("add_via_agy"))}</button></div>${LOGIN_SCRIPT}`;
+}
+
+export function renderAgyAcpControls({ enabled = false, autoSwitch = false, lastSwitch = null, accounts = listAntigravityAcpProfiles(), lang } = {}) {
+  const tr = (key) => t(`agyAcp.${key}`, {}, lang);
+  const selected = resolveActiveAccount()?.id;
+  const switchText = lastSwitch ? `${lastSwitch.from} → ${lastSwitch.to} · ${lastSwitch.bucket || "—"} · ${new Date(lastSwitch.at).toISOString()}` : "—";
+  return `<form action="${BACK}/policy" method="POST" style="display:grid;gap:10px"><strong>STICKY ACTIVE ACCOUNT</strong><label>${escapeHtml(tr("active"))}<select name="active_id" class="search-cli-input">${accounts.filter(a => a.enabled).map(a => `<option value="${escapeHtml(a.id)}" ${a.id === selected ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}</select></label><label><input type="checkbox" name="enabled" value="true" ${enabled ? "checked" : ""}> ${escapeHtml(tr("enable"))}</label><label><input type="checkbox" name="auto_switch" value="true" ${autoSwitch ? "checked" : ""}> ${escapeHtml(tr("auto_switch"))}</label><p class="hint">⚠ ${escapeHtml(tr("auto_switch_warning"))}</p><label><input type="checkbox" name="tos_ack" value="true"> ${escapeHtml(tr("tos_ack"))}</label><div>${escapeHtml(tr("last_switch"))}: ${escapeHtml(switchText)}</div><button class="btn-nb btn-nb-concurrency">SIMPAN KEBIJAKAN</button></form>`;
 }

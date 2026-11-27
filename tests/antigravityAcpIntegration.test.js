@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
-import { renderAgyAccountsCard } from "../src/ui/pages/agyLogin.js";
+import { renderAgyAuthChannels, handleAgyAccountActivate, handleAgyAccountRefreshModels, handleAgyAcpPolicy, handleAgyAccountCheckQuota } from "../src/ui/pages/agyLogin.js";
 import { PassThrough, Writable } from "node:stream";
 import pkg from "../package.json" with { type: "json" };
 import { initDb } from "../src/db/index.js";
@@ -31,9 +31,10 @@ import { handleChat } from "../src/gateway/chat.js";
 import { renderProviderDetailPage, handleSaveAntigravityAcp } from "../src/ui/pages/providers.js";
 import { getAntigravityAcpWorker, getAntigravityAcpWorkers, workerRuntimeEnv, setAntigravityAcpWorkerLoaderForTests, setAntigravityAcpAutoDiscoveryForTests, setAntigravityAcpProvisionRootForTests } from "../src/services/antigravityAcp/workers.js";
 import { createAntigravityAcpClient } from "../src/services/antigravityAcp/client.js";
+import { setActiveAntigravityAcpAccount, resetAntigravityAcpPolicyForTests } from "../src/services/antigravityAcp/policy.js";
 
 test("rendered ACP login script starts a new account when clicked", async () => {
-  const html = renderAgyAccountsCard({ accounts: [] });
+  const html = renderAgyAuthChannels({ accounts: [] });
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script);
   const calls = [];
@@ -69,6 +70,7 @@ async function reset(profiles = []) {
     { workerId: W3, namespace: W3, launcher: "/test/agy-3", workspace: "/test/worker-3" },
   ]);
   resetAntigravityAcpRuntimeStateForTests();
+  resetAntigravityAcpPolicyForTests();
   setAntigravityAcpClockForTests(null);
   if (profiles.length) {
     await setAntigravityAcpProfiles(profiles);
@@ -274,6 +276,26 @@ test("client abort during bootstrap closes worker transport before any prompt", 
   await client.close();
 });
 
+test("ACP account and policy handlers validate ids, require acknowledgement, and rate-limit quota checks", async () => {
+  await reset([TWO_PROFILES[0]]);
+  const redirects = [];
+  const contextFor = (body) => ({ req: { header: () => "application/x-www-form-urlencoded", parseBody: async () => body }, redirect(url) { redirects.push(url); return url; } });
+  await handleAgyAccountActivate(contextFor({ id: "invalid" }));
+  assert.match(redirects.at(-1), /err_generic/);
+  await handleAgyAccountActivate(contextFor({ id: ID1 }));
+  assert.match(redirects.at(-1), /activated/);
+  await handleAgyAccountRefreshModels(contextFor({ id: "../bad" }));
+  assert.match(redirects.at(-1), /err_generic/);
+  await handleAgyAcpPolicy(contextFor({ enabled: "true", auto_switch: "true" }));
+  assert.match(redirects.at(-1), /err_tos_ack/);
+  await handleAgyAccountCheckQuota(contextFor({ id: "invalid" }));
+  assert.match(redirects.at(-1), /err_generic/);
+  await handleAgyAccountCheckQuota(contextFor({ id: ID1 }));
+  assert.match(redirects.at(-1), /quota_checked|err_generic/);
+  await handleAgyAccountCheckQuota(contextFor({ id: ID1 }));
+  assert.match(redirects.at(-1), /err_rate/);
+});
+
 test("ACP dashboard handler only toggles enablement and renders the account list", async () => {
   await reset([TWO_PROFILES[0]]);
   let redirectTarget = "";
@@ -403,7 +425,7 @@ test("needs_login accounts are not selected; a logged-in account is", async () =
   });
 });
 
-test("limited account is skipped for new requests and chosen again after reset", async () => {
+test("bucket-limited account remains active and blocks dispatch until reset", async () => {
   await derivedEnv(async ({ root }) => {
     const first = (await addAntigravityAcpAccount("first")).account;
     const second = (await addAntigravityAcpAccount("second")).account;
@@ -412,8 +434,11 @@ test("limited account is skipped for new requests and chosen again after reset",
     await markLoggedIn(root, second.id);
     let now = 1_000_000;
     setAntigravityAcpClockForTests(() => now);
+    now = Date.now();
+    setAntigravityAcpClockForTests(() => now);
     const resetAt = now + 60_000;
-    assert.equal(markAntigravityAcpAccountLimited(first.id, resetAt), true);
+    setActiveAntigravityAcpAccount(first.id);
+    assert.equal(markAntigravityAcpAccountLimited(first.id, resetAt, "gemini"), true);
     assert.equal(getAntigravityAcpProfileStatus(first.id), "limited");
     const run = async () => {
       const seen = [];
@@ -421,7 +446,9 @@ test("limited account is skipped for new requests and chosen again after reset",
       assert.equal(response.status, 200);
       return seen;
     };
-    assert.deepEqual(await run(), [`agy-worker-${second.id}`]);
+    const limitedResponse = await executeAntigravityAcp({ body: BODY, createClient: async () => { throw new Error("must not dispatch limited account"); } });
+    assert.equal(limitedResponse.status, 429);
+    assert.equal((await limitedResponse.json()).error.code, "acp_usage_limit");
     now = resetAt + 1;
     assert.equal(getAntigravityAcpProfileStatus(first.id), "ready");
     assert.deepEqual(await run(), [`agy-worker-${first.id}`]);
@@ -434,7 +461,7 @@ test("limit without a reset time lasts five hours", async () => {
     await markLoggedIn(root, account.id);
     let now = 5_000;
     setAntigravityAcpClockForTests(() => now);
-    markAntigravityAcpAccountLimited(account.id, null);
+    markAntigravityAcpAccountLimited(account.id, null, "gemini");
     now += 5 * 3_600_000 - 1;
     assert.equal(getAntigravityAcpProfileStatus(account.id), "limited");
     now += 2;
@@ -463,6 +490,11 @@ test("usage-limit agent text marks the account limited and is never replayed on 
       return client;
     } });
     assert.equal(response.status, 429);
+    const error = await response.json();
+    assert.equal(error.error.code, "acp_usage_limit");
+    assert.ok(Number(response.headers.get("retry-after")) > 0);
+    assert.ok(error.error.reset_at);
+    assert.ok(error.error.bucket);
     assert.deepEqual(seen, [`agy-worker-${first.id}`]);
     assert.equal(getAntigravityAcpProfileStatus(first.id), "limited");
     assert.equal(getAntigravityAcpProfileStatus(second.id), "ready");
@@ -525,8 +557,27 @@ test("ACP stream detects usage-limit messages split across chunks", async () => 
   const raw = await response.text();
   assert.equal(response.status, 200);
   assert.match(raw, /acp_usage_limit/);
+  const limitFrame = raw.split("\n\n").map((frame) => frame.replace(/^data: /, "")).map((frame) => { try { return JSON.parse(frame); } catch { return null; } }).find((frame) => frame?.error?.code === "acp_usage_limit");
+  assert.ok(limitFrame?.error?.bucket);
+  assert.ok(limitFrame?.error?.reset_at);
+  assert.ok(limitFrame?.error?.retry_after > 0);
   assert.doesNotMatch(raw, /You have reached your current quota/);
   assert.equal(getAntigravityAcpProfileStatus(accountId), "limited");
+});
+
+test("variants-only catalog selects the default and clamped requested variant", async () => {
+  await reset([TWO_PROFILES[0]]);
+  for (const effort of [undefined, "high"]) {
+    const calls = [];
+    const { client } = fakeClient({
+      session: async () => ({ sessionId: "session-1", configOptions: [{ id: "model", category: "model", type: "select", options: [{ value: "gemini-3.8-flash-low", name: "Flash Low" }, { value: "gemini-3.8-flash-medium", name: "Flash Medium" }] }] }),
+    });
+    client.setConfigOption = async (params) => { calls.push(params); return {}; };
+    const body = { ...BODY, ...(effort ? { reasoning_effort: effort } : {}) };
+    const response = await executeAntigravityAcp({ body, createClient: async () => client });
+    assert.equal(response.status, 200);
+    assert.equal(calls.find((call) => call.configId === "model")?.value, effort ? "gemini-3.8-flash-medium" : "gemini-3.8-flash-medium");
+  }
 });
 
 test("ACP stream emits text deltas before session/prompt resolves", async () => {
@@ -667,8 +718,9 @@ test("unknown session bootstrap error fails closed without using message text fo
   assert.equal(getAntigravityAcpProfileStatus(ID1), "unavailable");
 });
 
-test("only coded pre-prompt authentication failure advances to another worker", async () => {
+test("coded pre-prompt authentication failure on active account returns 401", async () => {
   await reset(TWO_PROFILES);
+  setActiveAntigravityAcpAccount(ID1);
   const seen = [];
   const response = await executeAntigravityAcp({ body: BODY, createClient: async (namespace) => {
     seen.push(namespace);
@@ -678,8 +730,8 @@ test("only coded pre-prompt authentication failure advances to another worker", 
     }
     return fakeClient().client;
   } });
-  assert.equal(response.status, 200);
-  assert.deepEqual(seen, [W1, W2]);
+  assert.equal(response.status, 401);
+  assert.deepEqual(seen, [W1]);
   assert.equal(getAntigravityAcpProfileStatus(ID1), "needs_login");
 });
 
@@ -694,10 +746,10 @@ test("real transport error mapping retries only pre-prompt auth and never retrie
       return protocolFixture({ authAt: workerId === W1 ? "initialize" : null });
     },
   }), options);
+  setActiveAntigravityAcpAccount(ID1);
   const response = await executeAntigravityAcp({ body: BODY, createClient: clientFactory });
-  assert.equal(response.status, 200);
-  assert.deepEqual(started, [W1, W2]);
-  assert.equal((await response.json()).choices[0].message.content, "fixture answer");
+  assert.equal(response.status, 401);
+  assert.deepEqual(started, [W1]);
   assert.equal(getAntigravityAcpProfileStatus(ID1), "needs_login");
 
   await reset(TWO_PROFILES);
@@ -755,10 +807,17 @@ test("model catalog: configOptions merges with availableModels variants, legacy 
     configOptions: [{ id: "m", category: "model", type: "select", options: [{ value: "a", name: "A" }, { group: "g", options: [{ value: "b", name: "B" }] }] }],
     models: { availableModels: [{ modelId: "legacy" }, { modelId: "b" }] },
   });
+  assert.equal(both.version, 2);
   assert.equal(both.method, "config_option");
   assert.deepEqual(both.models.map((m) => m.id), ["a", "b", "legacy"]);
   const legacy = parseSessionModelCatalog({ models: { availableModels: [{ modelId: "x", name: "X" }, { modelId: "x" }] } });
-  assert.deepEqual(legacy, { method: "legacy", configId: null, models: [{ id: "x", name: "X" }] });
+  assert.equal(legacy.version, 2);
+  assert.equal(legacy.method, "legacy");
+  assert.equal(legacy.configId, null);
+  assert.equal(legacy.models.length, 1);
+  assert.equal(legacy.models[0].id, "x");
+  assert.equal(legacy.models[0].name, "X");
+  assert.equal(legacy.models[0].bucket, "gemini");
   assert.equal(parseSessionModelCatalog({ configOptions: [{ category: "mode", type: "select", id: "q", options: [] }] }), null);
   assert.equal(parseSessionModelCatalog({}), null);
 });
@@ -796,6 +855,7 @@ test("unsupported model or missing catalog never prompts; model is routed to the
   const first = fakeClient({ session: async () => ({ sessionId: "session-1", models: { availableModels: [{ modelId: "other" }] } }) });
   const second = fakeClient();
   const clients = { [W1]: first.client, [W2]: second.client };
+  setActiveAntigravityAcpAccount(ID2);
   const r3 = await executeAntigravityAcp({ body: BODY, createClient: async (workerId) => clients[workerId] });
   assert.equal(r3.status, 200);
   assert.ok(!first.calls.some((c) => c[0] === "prompt"));
@@ -819,8 +879,8 @@ test("catalog is merged into models, ignores logged-out accounts, and is invalid
   resetAntigravityAcpCatalogForTests(); // restart: reloaded from the store
   assert.ok(getAntigravityAcpAccountCatalog(ID1));
   setAntigravityAcpWorkerLoaderForTests(async () => []);
-  assert.deepEqual(listAntigravityAcpModels().map((m) => m.id), ["m1", "shared", "m2"]);
-  assert.deepEqual(getProviderModels(getProvider("antigravity-acp")).map((m) => m.id), ["m1", "shared", "m2"]);
+  assert.deepEqual(listAntigravityAcpModels().map((m) => m.id), ["m1", "shared"]);
+  assert.deepEqual(getProviderModels(getProvider("antigravity-acp")).map((m) => m.id), ["m1", "shared"]);
   await setAntigravityAcpProfiles([TWO_PROFILES[1]]);
   assert.equal(getAntigravityAcpAccountCatalog(ID1), null);
   assert.deepEqual(listAntigravityAcpModels().map((m) => m.id), ["shared", "m2"]);
@@ -847,7 +907,10 @@ test("catalog: empty model select is authoritative and clears stale catalog", as
   await reset(TWO_PROFILES);
   resetAntigravityAcpCatalogForTests();
   const empty = parseSessionModelCatalog({ configOptions: [{ id: "m", category: "model", type: "select", options: [] }] });
-  assert.deepEqual(empty, { method: "config_option", configId: "m", models: [] });
+  assert.equal(empty.version, 2);
+  assert.equal(empty.method, "config_option");
+  assert.equal(empty.configId, "m");
+  assert.deepEqual(empty.models, []);
   recordAntigravityAcpAccountCatalog(ID1, { models: { availableModels: [{ modelId: "old" }] } });
   assert.ok(getAntigravityAcpAccountCatalog(ID1));
   recordAntigravityAcpAccountCatalog(ID1, {}); // unrecognised: stale must go
@@ -871,10 +934,11 @@ const promptsOf = (c) => c.calls.filter((x) => x[0] === "prompt");
 
 test("selection isolation: stale/unknown catalogs per account never prompt the wrong account", async () => {
   await reset(TWO_PROFILES);
-  // Account 1 has only other-model (stale for our request), account 2 has the model but under another configId.
+  // Active account B has the model; its live session supersedes the persisted catalog.
   const a = fakeClient({ session: async () => sel(["other-model"], "cfg-a") });
   const b = fakeClient({ session: async () => sel(["gemini-3.8-flash"], "cfg-b") });
   const clients = { [W1]: a.client, [W2]: b.client };
+  setActiveAntigravityAcpAccount(ID2);
   const res = await executeAntigravityAcp({ body: BODY, createClient: async (id) => clients[id] });
   assert.equal(res.status, 200);
   assert.equal(promptsOf(a).length, 0);
@@ -920,7 +984,7 @@ test("selection isolation: rejected or mismatched set_config_option never prompt
   }
 });
 
-test("thinking variant model selection falls back to thought_level option and base model", async () => {
+test("thinking variant model selection: canonical reasoning_effort and legacy suffix alias", async () => {
   await reset(TWO_PROFILES);
   const fakeSession = async () => ({
     sessionId: "session-1",
@@ -932,15 +996,34 @@ test("thinking variant model selection falls back to thought_level option and ba
       availableModels: [{ modelId: "gemini-4-hydrogen-high" }],
     },
   });
-  const c = fakeClient({ session: fakeSession });
-  const res = await executeAntigravityAcp({
-    body: { model: "agy-acp/gemini-4-hydrogen-high", messages: [{ role: "user", content: "hello" }] },
-    createClient: async () => c.client,
+
+  // 1. Canonical request: base model + reasoning_effort: "high"
+  const c1 = fakeClient({ session: fakeSession });
+  const res1 = await executeAntigravityAcp({
+    body: {
+      model: "agy-acp/gemini-4-hydrogen",
+      reasoning_effort: "high",
+      messages: [{ role: "user", content: "hello" }],
+    },
+    createClient: async () => c1.client,
   });
-  assert.equal(res.status, 200);
-  const setOpts = c.calls.filter((x) => x[0] === "setConfigOption").map((x) => x[1]);
-  assert.ok(setOpts.some((o) => o.configId === "model" && o.value === "gemini-4-hydrogen"));
-  assert.ok(setOpts.some((o) => o.configId === "thinking_level" && o.value === "high"));
+  assert.equal(res1.status, 200);
+  assert.equal(res1.headers.get("x-zenith-thinking-level"), "high");
+  const setOpts1 = c1.calls.filter((x) => x[0] === "setConfigOption").map((x) => x[1]);
+  assert.ok(setOpts1.some((o) => o.configId === "model" && o.value === "gemini-4-hydrogen"));
+  assert.ok(setOpts1.some((o) => o.configId === "thinking_level" && o.value === "high"));
+
+  // 2. Legacy alias request: agy-acp/gemini-4-hydrogen-high
+  const c2 = fakeClient({ session: fakeSession });
+  const res2 = await executeAntigravityAcp({
+    body: { model: "agy-acp/gemini-4-hydrogen-high", messages: [{ role: "user", content: "hello" }] },
+    createClient: async () => c2.client,
+  });
+  assert.equal(res2.status, 200);
+  assert.equal(res2.headers.get("x-zenith-thinking-level"), "high");
+  const setOpts2 = c2.calls.filter((x) => x[0] === "setConfigOption").map((x) => x[1]);
+  assert.ok(setOpts2.some((o) => o.configId === "model" && o.value === "gemini-4-hydrogen"));
+  assert.ok(setOpts2.some((o) => o.configId === "thinking_level" && o.value === "high"));
 });
 
 test("workerRuntimeEnv isolates D-Bus session bus on Linux", () => {

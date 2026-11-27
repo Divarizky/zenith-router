@@ -77,6 +77,9 @@ import {
   handleAgyAccountRename,
   handleAgyAccountRemove,
   handleAgyAccountCheckQuota,
+  handleAgyAccountActivate,
+  handleAgyAccountRefreshModels,
+  handleAgyAcpPolicy,
 } from "./ui/pages/agyLogin.js";
 import { renderUsagePage } from "./ui/pages/usage.js";
 import { syncManagedCombos } from "./services/managedCombos.js";
@@ -219,6 +222,9 @@ app.post("/dashboard/oauth/cancel", handleOAuthCancel);
 app.post("/dashboard/providers/antigravity-acp/accounts/rename", handleAgyAccountRename);
 app.post("/dashboard/providers/antigravity-acp/accounts/remove", handleAgyAccountRemove);
 app.post("/dashboard/providers/antigravity-acp/accounts/check-quota", handleAgyAccountCheckQuota);
+app.post("/dashboard/providers/antigravity-acp/accounts/activate", handleAgyAccountActivate);
+app.post("/dashboard/providers/antigravity-acp/accounts/refresh-models", handleAgyAccountRefreshModels);
+app.post("/dashboard/providers/antigravity-acp/policy", handleAgyAcpPolicy);
 app.post("/dashboard/providers/antigravity-acp/login/start", handleAgyLoginStart);
 app.post("/dashboard/providers/antigravity-acp/login/submit", handleAgyLoginSubmit);
 app.post("/dashboard/providers/antigravity-acp/login/status", handleAgyLoginStatus);
@@ -354,7 +360,7 @@ app.post("/dashboard/quota/sync", handleSyncQuotaForm);
 // Manual counterpart of the auto-sync job: refresh every linked provider at once.
 app.post("/dashboard/quota/sync/all", async (c) => {
   try {
-    await syncAllQuotas({ minAgeMs: 0 });
+    await syncAllQuotas({ minAgeMs: 0, includeAcp: "active" });
   } catch (err) {
     console.error("[zenith] Quota bulk sync failed:", err.message);
   }

@@ -76,6 +76,9 @@ function thinkingLevelFields(providerId, model = null) {
     const levels = codexThinkingLevelsFor(model?.id);
     return levels ? { thinking_levels: levels } : {};
   }
+  if (providerId === "antigravity-acp") {
+    return model?.thinkingLevels?.length ? { thinking_levels: [...model.thinkingLevels] } : {};
+  }
   return {};
 }
 import { getConnections, listCustomProviders } from "../db/index.js";
@@ -208,7 +211,19 @@ export function getProviderModels(p) {
   };
 
   if (p.id === "antigravity-acp") {
-    return listAntigravityAcpModels().map((m) => withCaps({ id: m.id, name: m.name, source: "synced" }));
+    return listAntigravityAcpModels().map((m) =>
+      withCaps(
+        {
+          id: m.id,
+          name: m.name,
+          source: "synced",
+          bucket: m.bucket,
+          thinkingLevels: m.thinkingLevels,
+          defaultLevel: m.defaultLevel,
+        },
+        { reasoning: Array.isArray(m.thinkingLevels) && m.thinkingLevels.length > 0, thinking_levels: m.thinkingLevels || [], default_thinking_level: m.defaultLevel || null, bucket: m.bucket || null, availability: m.availability || null }
+      )
+    );
   }
 
   const retired = p.catalogRefresh ? new Set(listRetiredModels(p.id).map((m) => m.model_id)) : new Set();
@@ -379,6 +394,10 @@ export function getAvailableModels({ all = false } = {}) {
       };
       Object.assign(entry, modelCapabilityFields(m.id, m.capabilities, p.supportsTools === true ? true : undefined));
       publishThinkingLevels(entry, thinkingLevelFields(p.id, m));
+      if (p.id === "antigravity-acp") {
+        if (m.defaultLevel) entry.default_thinking_level = m.defaultLevel;
+        if (m.bucket) entry.quota_bucket = m.bucket;
+      }
       result.push(entry);
     }
   }

@@ -53,6 +53,11 @@ export async function createAntigravityAcpClient(workerId, createTransport, { si
       finally { promptActive = false; }
     },
     cancel: ({ sessionId }) => transport.cancel(sessionId),
+    onClose(callback) {
+      const listener = (error) => callback(error);
+      transport.on("close", listener);
+      return () => transport.off?.("close", listener) || transport.removeListener?.("close", listener);
+    },
     onUpdate(callback) {
       const listener = (message) => {
         if (message?.method === "session/update" && message.params) callback(message.params);

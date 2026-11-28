@@ -26,6 +26,7 @@ import {
 } from "../services/antigravityAcp/profiles.js";
 import { getProvider } from "../providers/index.js";
 import { resolveProviderConcurrency } from "../services/trafficGuard.js";
+import { acquirePooledAcpClient, isAntigravityAcpPoolEnabled, releasePooledAcpClient } from "../services/antigravityAcp/pool.js";
 
 const MAX_STREAM_TEXT_BYTES = 1_048_576;
 const warnedSuffixAliases = new Set();
@@ -70,7 +71,7 @@ function errorFrame(code, message) {
   return sseFrame({ error: { message, type: "upstream_error", code } });
 }
 
-function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, thinkingLevel = "none" }) {
+function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, pooled = false, thinkingLevel = "none" }) {
   const id = `chatcmpl-acp-${randomUUID()}`;
   const created = Math.floor(Date.now() / 1000);
   let controller;
@@ -79,6 +80,8 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   const quotaPrefix = "Usage Limit Reached";
   let settled = false;
   let consumerCancelled = false;
+  let promptDispatched = false;
+  let turnError = null;
   let unsubscribe = () => {};
   let cleanupPromise = null;
   let abortCleanupPromise = null;
@@ -97,8 +100,14 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
     try { controller.close(); } catch {}
   };
   const finishError = (code, message) => finish(`${errorFrame(code, message)}data: [DONE]\n\n`);
+  let releaseCalled = false;
+  const releaseOnce = (options) => {
+    if (releaseCalled) return;
+    releaseCalled = true;
+    release?.(options);
+  };
   const closeClient = () => {
-    if (!cleanupPromise) cleanupPromise = Promise.resolve().then(() => client.close?.()).catch(() => {});
+    if (!cleanupPromise) cleanupPromise = pooled ? Promise.resolve() : Promise.resolve().then(() => client.close?.()).catch(() => {});
     return cleanupPromise;
   };
   const abortTurn = (emitError) => {
@@ -153,6 +162,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
         outputBytes += Buffer.byteLength(text);
         if (outputBytes > MAX_STREAM_TEXT_BYTES) {
           finishError("acp_output_limit", "ACP response exceeded the supported output limit");
+          turnError = Object.assign(new Error("ACP output limit exceeded"), { code: "acp_output_limit" });
           void abortTurn(false);
           return;
         }
@@ -165,6 +175,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
       }
       void (async () => {
         try {
+          promptDispatched = true;
           const result = await client.prompt({ sessionId, prompt: [{ type: "text", text: body.promptText }] });
           if (consumerCancelled || settled) return;
           if (signal?.aborted || result?.stopReason === "cancelled") {
@@ -187,13 +198,16 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
             outputBytes += Buffer.byteLength(pendingText);
             if (outputBytes > MAX_STREAM_TEXT_BYTES) {
               finishError("acp_output_limit", "ACP response exceeded the supported output limit");
+              turnError = Object.assign(new Error("ACP output limit exceeded"), { code: "acp_output_limit" });
+              void abortTurn(false);
               return;
             }
             enqueue(sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: { content: pendingText }, finish_reason: null }] }));
           }
           const finishReason = ["max_tokens", "max_turn_requests"].includes(stopReason) ? "length" : "stop";
           finish(`${sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}data: [DONE]\n\n`);
-        } catch {
+        } catch (error) {
+          turnError = error;
           if (!consumerCancelled && !settled) {
             finishError(signal?.aborted ? "acp_turn_cancelled" : "acp_outcome_unknown", signal?.aborted ? "ACP turn was cancelled" : "ACP worker request failed; no replay was attempted");
           }
@@ -201,7 +215,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           signal?.removeEventListener("abort", cancelOnAbort);
           unsubscribe?.();
           await closeClient();
-          release?.();
+          releaseOnce({ error: turnError, promptDispatched, aborted: signal?.aborted || consumerCancelled });
         }
       })();
     },
@@ -210,7 +224,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
       signal?.removeEventListener("abort", cancelOnAbort);
       unsubscribe?.();
       await abortTurn(false);
-      release?.();
+      releaseOnce({ error: turnError, promptDispatched, aborted: true });
     },
   });
   return new Response(stream, {
@@ -287,6 +301,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
     if (!isAntigravityAcpBindingCurrent(binding)) continue;
     let client;
+    let poolLease = null;
     let releaseSlot = null;
     try {
       const provider = getProvider("antigravity") || getProvider("antigravity-acp");
@@ -299,14 +314,19 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     let keepClient = false;
     let stage = "preflight";
     try {
-      client = await createClient(profile.workerId, { signal });
+      if (isAntigravityAcpPoolEnabled()) {
+        poolLease = await acquirePooledAcpClient(profile, binding, { createClient });
+        client = poolLease.client;
+      } else {
+        client = await createClient(profile.workerId, { signal });
+      }
       if (!client || typeof client.initialize !== "function" || typeof client.newSession !== "function" || typeof client.prompt !== "function" || typeof client.cancel !== "function" || typeof client.cwd !== "string" || !path.isAbsolute(client.cwd)) {
         throw Object.assign(new Error("Worker adapter unavailable"), { code: "ACP_LOCAL_UNAVAILABLE" });
       }
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       if (!isAntigravityAcpBindingCurrent(binding)) continue;
       stage = "session";
-      const session = await openAcpSession(client, { signal, binding, isBindingCurrent: isAntigravityAcpBindingCurrent });
+      const session = await openAcpSession(client, { signal, binding, isBindingCurrent: isAntigravityAcpBindingCurrent, initialized: Boolean(poolLease) });
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       if (!isAntigravityAcpBindingCurrent(binding)) continue;
       if (!session || typeof session.sessionId !== "string" || !session.sessionId) {
@@ -358,9 +378,10 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       setStatus("ready");
       ready = {
         client,
+        poolLease,
         sessionId: session.sessionId,
         accountId: profile.id,
-        release: (() => { const releaseUse = acquireAntigravityAcpAccountUse(profile.id); return () => { releaseUse(); releaseSlot?.(); }; })(),
+        release: (() => { const releaseUse = acquireAntigravityAcpAccountUse(profile.id); return async (options = {}) => { releaseUse(); releaseSlot?.(); if (poolLease) await releasePooledAcpClient(poolLease, options); }; })(),
         accountName: profile.name,
         bucket: entry.bucket || bucketForModel(entry.id),
         thinkingLevel: level || "none",
@@ -386,7 +407,8 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       return openAiError("ACP worker request failed; no automatic replay was attempted", "upstream_error", errorCode, 502);
     } finally {
       if (!keepClient) {
-        try { await client?.close?.(); } catch {}
+        try { if (!poolLease) await client?.close?.(); } catch {}
+        if (poolLease) await releasePooledAcpClient(poolLease, { error: true });
         releaseSlot?.();
       }
     }
@@ -402,6 +424,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
   if (body.stream === true) {
     const response = createStreamingResponse({
       client: ready.client,
+      pooled: Boolean(ready.poolLease),
       sessionId: ready.sessionId,
       body: { ...body, promptText },
       signal,
@@ -409,6 +432,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       accountName: ready.accountName,
       bucket: ready.bucket,
       release: ready.release,
+      pooled: Boolean(ready.poolLease),
       thinkingLevel: ready.thinkingLevel,
     });
     if (ignoredParams.length) response.headers.set("x-zenith-acp-ignored-params", ignoredParams.join(", "));
@@ -417,10 +441,13 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
 
   const collector = createTurnCollector(ready.sessionId);
   const unsubscribe = typeof ready.client.onUpdate === "function" ? ready.client.onUpdate(collector.onUpdate) : () => {};
-  const cancelOnAbort = () => { void notifyCancel(ready.client, ready.sessionId).finally(() => ready.client.close?.()).catch(() => {}); };
+  let promptDispatched = false;
+  let promptError = null;
+  const cancelOnAbort = () => { void notifyCancel(ready.client, ready.sessionId).finally(() => ready.poolLease ? ready.release({ aborted: true, promptDispatched }) : ready.client.close?.()).catch(() => {}); };
   signal?.addEventListener("abort", cancelOnAbort, { once: true });
   try {
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
+    promptDispatched = true;
     const result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: promptText }] });
     if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
     const stopReason = result?.stopReason;
@@ -451,14 +478,15 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         ...(ignoredParams.length ? { "x-zenith-acp-ignored-params": ignoredParams.join(", ") } : {}),
       },
     });
-  } catch {
+  } catch (error) {
+    promptError = error;
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
     return openAiError("ACP worker request failed; no automatic replay was attempted", "upstream_error", "acp_outcome_unknown", 502);
   } finally {
     signal?.removeEventListener("abort", cancelOnAbort);
     unsubscribe?.();
-    try { await ready.client.close?.(); } catch {}
-    ready.release();
+    if (!ready.poolLease) { try { await ready.client.close?.(); } catch {} }
+    await ready.release({ error: promptError, promptDispatched, aborted: signal?.aborted });
   }
 }
 

@@ -1,15 +1,17 @@
 import pkg from "../../../package.json" with { type: "json" };
 
 /** Initialize one ACP client and create its session with consistent cancellation/binding guards. */
-export async function openAcpSession(client, { signal, binding, isBindingCurrent = () => true } = {}) {
+export async function openAcpSession(client, { signal, binding, isBindingCurrent = () => true, initialized = false } = {}) {
   const check = () => {
     if (signal?.aborted) throw Object.assign(new Error("ACP operation aborted"), { code: "ABORT_ERR" });
     if (!isBindingCurrent(binding)) throw Object.assign(new Error("ACP binding changed"), { code: "ACP_BINDING_CHANGED" });
   };
   check();
-  const initialized = await client.initialize({ protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "zenith-router", version: pkg.version } });
-  check();
-  if (initialized?.protocolVersion !== 1) throw Object.assign(new Error("ACP protocol version mismatch"), { code: "ACP_PROTOCOL_VERSION" });
+  if (!initialized) {
+    const result = await client.initialize({ protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "zenith-router", version: pkg.version } });
+    check();
+    if (result?.protocolVersion !== 1) throw Object.assign(new Error("ACP protocol version mismatch"), { code: "ACP_PROTOCOL_VERSION" });
+  }
   const session = await client.newSession({ cwd: client.cwd, mcpServers: [] });
   check();
   if (!session || typeof session.sessionId !== "string" || !session.sessionId) throw Object.assign(new Error("Invalid ACP session"), { code: "ACP_PROTOCOL_ERROR" });

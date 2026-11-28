@@ -198,6 +198,8 @@ export async function provisionAntigravityAcpAccountDirs(accountId) {
 
 /** Removes token files first, then the account folder. Refuses anything that is not a real directory below the accounts root. */
 export async function removeAntigravityAcpAccountDirs(accountId) {
+  const { drainPool } = await import("./pool.js");
+  await drainPool(accountId);
   const paths = accountPaths(accountId);
   try {
     const info = await lstat(paths.root);

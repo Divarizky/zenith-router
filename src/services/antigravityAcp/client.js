@@ -47,9 +47,9 @@ export async function createAntigravityAcpClient(workerId, createTransport, { si
     newSession: (params) => transport.request("session/new", params),
     setConfigOption: (params) => transport.request("session/set_config_option", params),
     setModel: (params) => transport.request("session/set_model", params),
-    async prompt(params) {
+    async prompt(params, { timeoutMs = 600_000 } = {}) {
       promptActive = true;
-      try { return await transport.request("session/prompt", params); }
+      try { return await transport.request("session/prompt", params, { timeoutMs }); }
       finally { promptActive = false; }
     },
     cancel: ({ sessionId }) => transport.cancel(sessionId),

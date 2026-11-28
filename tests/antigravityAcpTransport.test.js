@@ -85,6 +85,18 @@ test("ACP transport starts with argv and correlates initialize, prompt and strea
   assert.equal(transport.child.spawnargs[2], childScript);
 });
 
+test("ACP output limit resets per prompt turn while lifetime limit remains separate", async t => {
+  const transport = fixture({ maxOutputBytes: 220 });
+  t.after(() => transport.close());
+  await transport.initialize({ protocolVersion: 1 });
+  assert.ok(transport.outputBytes > 0);
+  const beforePrompt = transport.outputBytes;
+  const result = await transport.prompt({ sessionId: "turn-reset", prompt: "hello" });
+  assert.deepEqual(result, { stopReason: "end_turn" });
+  assert.ok(transport.outputBytes > beforePrompt, "lifetime count keeps accumulating");
+  assert.ok(transport.turnOutputBytes < 220, "prompt output is independently checked against the per-turn cap");
+});
+
 test("ACP transport cancels timed-out request and can close/clean up child", async t => {
   const transport = fixture();
   t.after(() => transport.close());

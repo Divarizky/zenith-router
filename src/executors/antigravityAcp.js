@@ -4,6 +4,7 @@ import pkg from "../../package.json" with { type: "json" };
 import { createAntigravityAcpClient } from "../services/antigravityAcp/client.js";
 import { createAntigravityAcpTransport } from "../services/antigravityAcp/transport.js";
 import { parseAntigravityQuotaMessage } from "../services/antigravityAcp/quota.js";
+import { normalizeAcpChatRequest } from "../services/antigravityAcp/request.js";
 import {
   parseSessionModelCatalog,
   recordAntigravityAcpAccountCatalog,
@@ -53,19 +54,6 @@ function quotaError(accountId, bucket, resetAt) {
   return openAiError("Antigravity account usage limit reached; no automatic replay was attempted", "rate_limit_error", "acp_usage_limit", 429,
     { bucket, reset_at: reset ? new Date(reset).toISOString() : null }, { "Retry-After": String(retry) });
 }
-
-function requestText(body) {
-  if (!body || Object.keys(body).some((key) => !["model", "messages", "stream", "stream_options", "reasoning_effort", "reasoning"].includes(key))) return null;
-  if (!Array.isArray(body.messages) || body.messages.length === 0 || (body.stream !== undefined && typeof body.stream !== "boolean")) return null;
-  if (body.stream_options !== undefined && (!body.stream_options || typeof body.stream_options !== "object" || Array.isArray(body.stream_options))) return null;
-  const turns = [];
-  for (const message of body.messages) {
-    if (!message || !["system", "user", "assistant"].includes(message.role) || typeof message.content !== "string") return null;
-    if (message.content) turns.push(`${message.role}: ${message.content}`);
-  }
-  return turns.join("\n\n") || null;
-}
-
 function appendTextFromUpdate(params) {
   const update = params?.update;
   if (update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
@@ -137,24 +125,33 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
         return;
       }
       enqueue(sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: { role: "assistant" }, finish_reason: null }] }));
+      const emitQuotaError = (quota) => {
+        markAntigravityAcpAccountLimited(accountId, quota.resetAt, bucket);
+        maybeAutoSwitchOnLimit({ accountId, bucket, resetAt: quota.resetAt });
+        const reset = Number.isFinite(quota.resetAt) ? quota.resetAt : null;
+        const retryAfter = reset ? Math.max(1, Math.ceil((reset - Date.now()) / 1000)) : 300;
+        finish(`${sseFrame({ error: { message: "Antigravity account usage limit reached; no automatic replay was attempted", type: "rate_limit_error", code: "acp_usage_limit", bucket, reset_at: reset ? new Date(reset).toISOString() : null, retry_after: retryAfter } })}data: [DONE]\n\n`);
+        void abortTurn(false);
+      };
+
       unsubscribe = typeof client.onUpdate === "function" ? client.onUpdate((params) => {
         if (params?.sessionId !== sessionId || settled || consumerCancelled) return;
         let text = appendTextFromUpdate(params);
         if (!text) return;
-        if (quotaPrefixBuffer || quotaPrefix.startsWith(text)) {
+        if (quotaPrefixBuffer || quotaPrefix.startsWith(text) || text.startsWith(quotaPrefix)) {
           quotaPrefixBuffer += text;
-          if (quotaPrefix.startsWith(quotaPrefixBuffer)) return;
+          const bufferedQuota = parseAntigravityQuotaMessage(quotaPrefixBuffer);
+          if (bufferedQuota) {
+            emitQuotaError(bufferedQuota);
+            return;
+          }
+          if (quotaPrefix.startsWith(quotaPrefixBuffer) || (quotaPrefixBuffer.startsWith(quotaPrefix) && Buffer.byteLength(quotaPrefixBuffer) <= 4096)) return;
           text = quotaPrefixBuffer;
           quotaPrefixBuffer = "";
         }
         const quota = parseAntigravityQuotaMessage(text);
         if (quota) {
-          markAntigravityAcpAccountLimited(accountId, quota.resetAt, bucket);
-          maybeAutoSwitchOnLimit({ accountId, bucket, resetAt: quota.resetAt });
-          const reset = Number.isFinite(quota.resetAt) ? quota.resetAt : null;
-          const retryAfter = reset ? Math.max(1, Math.ceil((reset - Date.now()) / 1000)) : 300;
-          finish(`${sseFrame({ error: { message: "Antigravity account usage limit reached; no automatic replay was attempted", type: "rate_limit_error", code: "acp_usage_limit", bucket, reset_at: reset ? new Date(reset).toISOString() : null, retry_after: retryAfter } })}data: [DONE]\n\n`);
-          void abortTurn(false);
+          emitQuotaError(quota);
           return;
         }
         outputBytes += Buffer.byteLength(text);
@@ -182,6 +179,21 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           if (!["end_turn", "max_tokens", "max_turn_requests", "refusal"].includes(stopReason)) {
             finishError("acp_protocol_error", "ACP worker returned an invalid turn result");
             return;
+          }
+          if (quotaPrefixBuffer) {
+            const bufferedQuota = parseAntigravityQuotaMessage(quotaPrefixBuffer);
+            if (bufferedQuota) {
+              emitQuotaError(bufferedQuota);
+              return;
+            }
+            const pendingText = quotaPrefixBuffer;
+            quotaPrefixBuffer = "";
+            outputBytes += Buffer.byteLength(pendingText);
+            if (outputBytes > MAX_STREAM_TEXT_BYTES) {
+              finishError("acp_output_limit", "ACP response exceeded the supported output limit");
+              return;
+            }
+            enqueue(sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: { content: pendingText }, finish_reason: null }] }));
           }
           const finishReason = ["max_tokens", "max_turn_requests"].includes(stopReason) ? "length" : "stop";
           finish(`${sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}data: [DONE]\n\n`);
@@ -229,6 +241,10 @@ function errorStatus(error, stage) {
 export async function executeAntigravityAcp({ body, signal, createClient = transportFactory || createTrustedClient }) {
   if (!createClient) return openAiError("No trusted Antigravity ACP worker adapter is configured", "configuration_error", "acp_unavailable", 503);
 
+  const normalized = normalizeAcpChatRequest(body);
+  if (!normalized.ok) return openAiError(normalized.message, normalized.type, normalized.code, normalized.status);
+  const { promptText, ignoredParams } = normalized;
+
   if (body?.reasoning_effort !== undefined) {
     const norm = normalizeEffort(body.reasoning_effort);
     if (norm === undefined) {
@@ -250,8 +266,6 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     }
   }
 
-  const promptText = requestText(body);
-  if (!promptText) return openAiError("ACP accepts only model plus plain-text messages; tools and generation options are unsupported", "invalid_request_error", "acp_unsupported_request", 400);
   const requestedModel = String(body.model || "").replace(/^(?:antigravity|agy|antigravity-acp|agy-acp)\//i, "");
   if (!requestedModel) return openAiError("ACP requires a model", "invalid_request_error", "model_not_found", 404);
 
@@ -453,7 +467,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
   }
 
   if (body.stream === true) {
-    return createStreamingResponse({
+    const response = createStreamingResponse({
       client: ready.client,
       sessionId: ready.sessionId,
       body: { ...body, promptText },
@@ -464,6 +478,8 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       release: ready.release,
       thinkingLevel: ready.thinkingLevel,
     });
+    if (ignoredParams.length) response.headers.set("x-zenith-acp-ignored-params", ignoredParams.join(", "));
+    return response;
   }
 
   const output = [];
@@ -503,6 +519,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         "Content-Type": "application/json",
         "x-zenith-thinking-level": ready.thinkingLevel,
         "x-zenith-acp-account": ready.accountName,
+        ...(ignoredParams.length ? { "x-zenith-acp-ignored-params": ignoredParams.join(", ") } : {}),
       },
     });
   } catch {

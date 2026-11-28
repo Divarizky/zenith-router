@@ -259,6 +259,27 @@ test("ACP worker client uses only allowlisted launch data and ACP v1 methods", a
   await assert.rejects(() => createAntigravityAcpClient("unknown", () => transport), { code: "ACP_LOCAL_UNAVAILABLE" });
 });
 
+test("ACP client applies a ten-minute default prompt timeout and supports per-call overrides", async () => {
+  await reset();
+  const requests = [];
+  const transport = {
+    initialize: async () => ({ protocolVersion: 1 }),
+    request: async (...args) => { requests.push(args); return {}; },
+    cancel: async () => {}, on() {}, close() {},
+  };
+  const client = await createAntigravityAcpClient(W1, () => transport);
+  await client.initialize({});
+  await client.newSession({});
+  await client.prompt({ sessionId: "s", prompt: [] });
+  await client.prompt({ sessionId: "s", prompt: [] }, { timeoutMs: 42 });
+  assert.deepEqual(requests.map(([method, _params, options]) => [method, options]), [
+    ["session/new", undefined],
+    ["session/prompt", { timeoutMs: 600_000 }],
+    ["session/prompt", { timeoutMs: 42 }],
+  ]);
+  await client.close();
+});
+
 test("client abort during bootstrap closes worker transport before any prompt", async () => {
   await reset();
   const controller = new AbortController();
@@ -664,15 +685,30 @@ test("stream errors terminate with an OpenAI error frame and never replay", asyn
   assert.deepEqual(seen, [W1]);
 });
 
-test("unsupported tools and generation options fail before any worker starts", async () => {
+test("unsupported tools fail before any worker starts while temperature is safely ignored", async () => {
   await reset([TWO_PROFILES[0]]);
   let started = false;
   const createClient = async () => { started = true; return fakeClient().client; };
-  for (const body of [{ ...BODY, tools: [{ type: "function", function: { name: "x" } }] }, { ...BODY, temperature: 0.2 }]) {
-    const response = await executeAntigravityAcp({ body, createClient });
-    assert.equal(response.status, 400);
-  }
+  const response = await executeAntigravityAcp({ body: { ...BODY, temperature: 0.2 }, createClient });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("x-zenith-acp-ignored-params"), /temperature/);
+  assert.equal(started, true);
+  started = false;
+  const toolsResponse = await executeAntigravityAcp({ body: { ...BODY, tools: [{ type: "function", function: { name: "x" } }] }, createClient });
+  assert.equal(toolsResponse.status, 400);
+  assert.match(await toolsResponse.text(), /acp_unsupported_request/);
   assert.equal(started, false);
+});
+
+test("ACP accepts text content parts and rejects image content", async () => {
+  await reset([TWO_PROFILES[0]]);
+  const { client, calls } = fakeClient();
+  const response = await executeAntigravityAcp({ body: { ...BODY, messages: [{ role: "user", content: [{ type: "text", text: "one" }, { type: "input_text", text: "two" }] }] }, createClient: async () => client });
+  assert.equal(response.status, 200);
+  assert.deepEqual(calls.find(([name]) => name === "prompt")[1].prompt, [{ type: "text", text: "user: one\ntwo" }]);
+  const image = await executeAntigravityAcp({ body: { ...BODY, messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://example.test/image.png" } }] }] }, createClient: async () => { throw new Error("must not start"); } });
+  assert.equal(image.status, 400);
+  assert.match(await image.text(), /acp_unsupported_content/);
 });
 
 test("unsupported ACP protocol version fails closed without advancing workers", async () => {

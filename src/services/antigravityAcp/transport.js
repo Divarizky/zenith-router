@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1_048_576;
+const MAX_LIFETIME_OUTPUT_BYTES = 64 * 1024 * 1024;
 const DEFAULT_CLOSE_GRACE_MS = 250;
 const DEFAULT_KILL_GRACE_MS = 750;
 
@@ -31,6 +32,7 @@ export class AntigravityAcpTransport extends EventEmitter {
     this.childExited = false;
     this.childClosed = false;
     this.closePromise = null;
+    this.turnOutputBytes = 0;
     this.outputBytes = 0;
     this.buffer = "";
     this.closed = false;
@@ -52,6 +54,7 @@ export class AntigravityAcpTransport extends EventEmitter {
 
   request(method, params = {}, { timeoutMs = this.timeoutMs } = {}) {
     if (this.closed) return Promise.reject(transportError("ACP_CLOSED", "ACP transport is closed"));
+    if (method === "session/prompt") this.turnOutputBytes = 0;
     if (typeof method !== "string" || !method) return Promise.reject(new TypeError("JSON-RPC method is required"));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -135,8 +138,10 @@ export class AntigravityAcpTransport extends EventEmitter {
   }
 
   #consume(chunk) {
-    this.outputBytes += Buffer.byteLength(chunk);
-    if (this.outputBytes > this.maxOutputBytes) {
+    const chunkBytes = Buffer.byteLength(chunk);
+    this.outputBytes += chunkBytes;
+    this.turnOutputBytes += chunkBytes;
+    if (this.outputBytes > MAX_LIFETIME_OUTPUT_BYTES || this.turnOutputBytes > this.maxOutputBytes) {
       this.#finish(transportError("ACP_OUTPUT_LIMIT", "ACP subprocess output limit exceeded"));
       this.child.kill();
       return;

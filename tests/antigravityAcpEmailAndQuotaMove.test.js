@@ -11,6 +11,8 @@ import {
   listAntigravityAcpProfiles,
   fetchAntigravityAcpGoogleEmail,
   syncAntigravityAcpAccountEmail,
+  syncProfileCatalog,
+  setAntigravityAcpClientLoaderForTests,
   commitNewAntigravityAcpAccount,
   resetAntigravityAcpRuntimeStateForTests,
 } from "../src/services/antigravityAcp/profiles.js";
@@ -18,7 +20,7 @@ import {
   setAntigravityAcpProvisionRootForTests,
   registerPendingAntigravityAcpAccount,
 } from "../src/services/antigravityAcp/workers.js";
-import { renderAgyAuthChannels } from "../src/ui/pages/agyLogin.js";
+import { renderAgyAuthChannels, handleAgyAccountRefreshModels } from "../src/ui/pages/agyLogin.js";
 import { renderProviderDetailPage } from "../src/ui/pages/providers.js";
 import { renderUsagePage } from "../src/ui/pages/usage.js";
 import { getAllQuotaStatus, handleSyncQuotaForm } from "../src/services/quota.js";
@@ -139,6 +141,123 @@ test("2. Google OAuth email resolution exchanges refresh_token for userinfo emai
     );
     const directEmail = await fetchAntigravityAcpGoogleEmail("11112222333344445555666677778888", { fetchFn: mockFetch });
     assert.equal(directEmail, "boss@example.com");
+
+    // Real agy acp v1.5.18 format with id_token_email (fast path, zero network call)
+    const ID_V1518 = "22223333444455556666777788889999";
+    const v1518Dir = path.join(dir, ID_V1518, "home", ".gemini", "antigravity-cli");
+    await mkdir(v1518Dir, { recursive: true });
+    await writeFile(
+      path.join(v1518Dir, "antigravity-oauth-token"),
+      JSON.stringify({
+        token: {
+          access_token: "secret-nested-access-token",
+          token_type: "Bearer",
+          refresh_token: "secret-nested-refresh-token",
+          expiry: "2099-01-01T00:00:00Z",
+        },
+        auth_method: "oauth-personal",
+        id_token_email: "v1518-user@example.com",
+      })
+    );
+
+    let networkCalled = false;
+    const rejectingFetch = async () => {
+      networkCalled = true;
+      throw new Error("Network call should not be made when id_token_email is present");
+    };
+
+    const fastEmail = await fetchAntigravityAcpGoogleEmail(ID_V1518, { fetchFn: rejectingFetch });
+    assert.equal(fastEmail, "v1518-user@example.com");
+    assert.equal(networkCalled, false, "Must not make network round-trip when id_token_email is present");
+
+    // Default account name "Akun 1" updates automatically to id_token_email on sync
+    await setAntigravityAcpProfiles([{ id: ID_V1518, name: "Akun 1", enabled: true }]);
+    const syncedV1518 = await syncAntigravityAcpAccountEmail(ID_V1518, { fetchFn: rejectingFetch });
+    assert.equal(syncedV1518, "v1518-user@example.com");
+    const profilesV1518 = getAntigravityAcpProfiles();
+    assert.equal(profilesV1518[0].name, "v1518-user@example.com");
+    assert.equal(profilesV1518[0].email, "v1518-user@example.com");
+
+    // Real agy acp v1.5.18 format WITHOUT id_token_email (fallback to nested token.access_token)
+    const ID_NESTED_FALLBACK = "33334444555566667777888899990000";
+    const nestedDir = path.join(dir, ID_NESTED_FALLBACK, "home", ".gemini", "antigravity-cli");
+    await mkdir(nestedDir, { recursive: true });
+    await writeFile(
+      path.join(nestedDir, "antigravity-oauth-token"),
+      JSON.stringify({
+        token: {
+          access_token: "nested-token-fallback",
+          token_type: "Bearer",
+          refresh_token: "nested-refresh-fallback",
+          expiry: "2099-01-01T00:00:00Z",
+        },
+        auth_method: "oauth-personal",
+      })
+    );
+
+    const mockFetchNested = async (url, opts = {}) => {
+      if (url === "https://www.googleapis.com/oauth2/v2/userinfo") {
+        assert.equal(opts.headers.Authorization, "Bearer nested-token-fallback");
+        return {
+          ok: true,
+          json: async () => ({ email: "fallback-nested@example.com" }),
+        };
+      }
+      throw new Error(`Unexpected url: ${url}`);
+    };
+
+    const fallbackEmail = await fetchAntigravityAcpGoogleEmail(ID_NESTED_FALLBACK, { fetchFn: mockFetchNested });
+    assert.equal(fallbackEmail, "fallback-nested@example.com");
+
+    // syncProfileCatalog updates default name Akun 1 using id_token_email
+    const ID_CATALOG_SYNC = "44445555666677778888999900001111";
+    const catalogDir = path.join(dir, ID_CATALOG_SYNC, "home", ".gemini", "antigravity-cli");
+    await mkdir(catalogDir, { recursive: true });
+    await writeFile(
+      path.join(catalogDir, "antigravity-oauth-token"),
+      JSON.stringify({
+        token: { access_token: "tok", token_type: "Bearer" },
+        auth_method: "oauth-personal",
+        id_token_email: "catalog-sync@example.com",
+      })
+    );
+    await setAntigravityAcpProfiles([{ id: ID_CATALOG_SYNC, name: "Akun 1", enabled: true }]);
+    const mockClient = {
+      initialize: async () => ({}),
+      newSession: async () => ({ configOptions: [] }),
+    };
+    await syncProfileCatalog(ID_CATALOG_SYNC, { createClient: async () => mockClient, fetchFn: rejectingFetch });
+    const afterCatalogSync = getAntigravityAcpProfiles();
+    assert.equal(afterCatalogSync[0].name, "catalog-sync@example.com");
+    assert.equal(afterCatalogSync[0].email, "catalog-sync@example.com");
+
+    // POST /dashboard/providers/antigravity/refresh updates existing Akun 1 to id_token_email
+    setAntigravityAcpClientLoaderForTests(async () => mockClient);
+    const ID_REFRESH_ENDPOINT = "55556666777788889999000011112222";
+    const refreshEndpointDir = path.join(dir, ID_REFRESH_ENDPOINT, "home", ".gemini", "antigravity-cli");
+    await mkdir(refreshEndpointDir, { recursive: true });
+    await writeFile(
+      path.join(refreshEndpointDir, "antigravity-oauth-token"),
+      JSON.stringify({
+        token: { access_token: "refresh-tok", token_type: "Bearer" },
+        auth_method: "oauth-personal",
+        id_token_email: "refreshed-email@example.com",
+      })
+    );
+    await setAntigravityAcpProfiles([{ id: ID_REFRESH_ENDPOINT, name: "Akun 1", enabled: true }]);
+    const refreshApp = new Hono();
+    refreshApp.post("/dashboard/providers/antigravity/refresh", handleAgyAccountRefreshModels);
+    const refreshForm = new FormData();
+    refreshForm.append("id", ID_REFRESH_ENDPOINT);
+    const refreshRes = await refreshApp.request("/dashboard/providers/antigravity/refresh", {
+      method: "POST",
+      body: refreshForm,
+    });
+    assert.equal(refreshRes.status, 302);
+    assert.ok(refreshRes.headers.get("location").includes("models_refreshed"));
+    const afterRefreshEndpoint = getAntigravityAcpProfiles();
+    assert.equal(afterRefreshEndpoint[0].name, "refreshed-email@example.com");
+    assert.equal(afterRefreshEndpoint[0].email, "refreshed-email@example.com");
   } finally {
     setAntigravityAcpProvisionRootForTests(null);
     await rm(dir, { recursive: true, force: true });

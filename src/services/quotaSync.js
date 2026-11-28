@@ -2,7 +2,7 @@ import { getConnections } from "../db/index.js";
 import { syncProviderQuota } from "./quota.js";
 import { hasQuotaFetcher } from "./quota/index.js";
 import { logQuiet } from "./logger.js";
-import { listAntigravityAcpProfiles } from "./antigravityAcp/profiles.js";
+import { listAntigravityAcpProfiles, syncAntigravityAcpAccountEmail } from "./antigravityAcp/profiles.js";
 import { inspectAntigravityAcpAccountQuota } from "./antigravityAcp/quota.js";
 import { getActiveAntigravityAcpAccountId } from "./antigravityAcp/policy.js";
 
@@ -58,6 +58,9 @@ export async function syncAllQuotas({ minAgeMs = 0, quiet = false, includeAcp = 
       const acpProfiles = includeAcp === "active" ? activeProfiles : includeAcp === "all" ? allProfiles : [];
       for (const acp of acpProfiles) {
         try {
+          if (!acp.email || /^Akun\s+\d+$/i.test(acp.name)) {
+            syncAntigravityAcpAccountEmail(acp.id).catch(() => {});
+          }
           const quota = await inspectAntigravityAcpAccountQuota(acp.id, { mode: "quota", force: true });
           results[`acp-${acp.id}`] = { ok: true, quota };
           synced++;

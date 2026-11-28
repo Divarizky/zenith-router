@@ -126,6 +126,8 @@ import { getAllProviders, getProvider } from "./providers/index.js";
 import { startModelSyncScheduler } from "./services/modelSync.js";
 import { startOpencodeCatalogRefresh } from "./services/opencodeCatalog.js";
 import { startQuotaSyncScheduler, syncAllQuotas } from "./services/quotaSync.js";
+import { getAccounts } from "./services/antigravityAcp/accounts.js";
+import { syncAntigravityAcpAccountEmail } from "./services/antigravityAcp/profiles.js";
 import { startTokenRefreshScheduler } from "./services/tokenRefresh.js";
 
 export const app = new Hono();
@@ -227,6 +229,7 @@ app.post("/dashboard/providers/antigravity/accounts/remove", handleAgyAccountRem
 app.post("/dashboard/providers/antigravity/accounts/check-quota", handleAgyAccountCheckQuota);
 app.post("/dashboard/providers/antigravity/accounts/activate", handleAgyAccountActivate);
 app.post("/dashboard/providers/antigravity/accounts/refresh-models", handleAgyAccountRefreshModels);
+app.post("/dashboard/providers/antigravity/refresh", handleAgyAccountRefreshModels);
 app.post("/dashboard/providers/antigravity/policy", handleAgyAcpPolicy);
 app.post("/dashboard/providers/antigravity/login/start", handleAgyLoginStart);
 app.post("/dashboard/providers/antigravity/login/submit", handleAgyLoginSubmit);
@@ -238,6 +241,7 @@ app.post("/dashboard/providers/antigravity-acp/accounts/remove", handleAgyAccoun
 app.post("/dashboard/providers/antigravity-acp/accounts/check-quota", handleAgyAccountCheckQuota);
 app.post("/dashboard/providers/antigravity-acp/accounts/activate", handleAgyAccountActivate);
 app.post("/dashboard/providers/antigravity-acp/accounts/refresh-models", handleAgyAccountRefreshModels);
+app.post("/dashboard/providers/antigravity-acp/refresh", handleAgyAccountRefreshModels);
 app.post("/dashboard/providers/antigravity-acp/policy", handleAgyAcpPolicy);
 app.post("/dashboard/providers/antigravity-acp/login/start", handleAgyLoginStart);
 app.post("/dashboard/providers/antigravity-acp/login/submit", handleAgyLoginSubmit);
@@ -458,6 +462,13 @@ export function startServer() {
     } catch {}
   }
   startQuotaSyncScheduler();
+  try {
+    for (const a of getAccounts()) {
+      if (!a.email || /^Akun\s+\d+$/i.test(a.name)) {
+        syncAntigravityAcpAccountEmail(a.id).catch(() => {});
+      }
+    }
+  } catch {}
   syncHybridReadiness().catch(() => {});
   const egressReadinessTimer = setInterval(() => syncHybridReadiness().catch(() => {}), 60000);
   egressReadinessTimer.unref?.();

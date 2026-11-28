@@ -10,9 +10,10 @@ import {
   removeAntigravityAcpAccount,
   renameAntigravityAcpAccount,
   syncAntigravityAcpAccountEmail,
+  syncProfileCatalog,
 } from "../../services/antigravityAcp/profiles.js";
 import { inspectAntigravityAcpAccountQuota } from "../../services/antigravityAcp/quota.js";
-import { isValidAccountId } from "../../services/antigravityAcp/accounts.js";
+import { isValidAccountId, getAccounts } from "../../services/antigravityAcp/accounts.js";
 import { setActiveAntigravityAcpAccount, setAutoSwitch, getLastAntigravityAcpSwitch, isAutoSwitchEnabled, resolveActiveAccount } from "../../services/antigravityAcp/policy.js";
 import { isAntigravityAcpEnabled, setAntigravityAcpEnabled } from "../../services/antigravityAcp/profiles.js";
 import { escapeHtml } from "../html.js";
@@ -110,17 +111,24 @@ export async function handleAgyAccountActivate(c) {
   return c.redirect(`${BACK}?acp_notice=${setActiveAntigravityAcpAccount(id) ? "activated" : "err_generic"}`);
 }
 export async function handleAgyAccountRefreshModels(c) {
-  const body = await input(c); const id = typeof body.id === "string" ? body.id : "";
+  const body = await input(c);
+  let id = typeof body.id === "string" ? body.id.trim() : "";
+  if (!id) {
+    id = resolveActiveAccount()?.id || getAccounts()[0]?.id || "";
+  }
   if (!isValidAccountId(id)) return c.redirect(`${BACK}?acp_notice=err_generic`);
   try {
-    const accounts = listAntigravityAcpProfiles();
-    const acct = accounts.find((a) => a.id === id);
-    if (!acct?.email || /^Akun\s+\d+$/i.test(acct?.name)) {
-      await syncAntigravityAcpAccountEmail(id).catch(() => null);
+    for (const a of getAccounts()) {
+      if (!a.email || /^Akun\s+\d+$/i.test(a.name)) {
+        await syncAntigravityAcpAccountEmail(a.id).catch(() => null);
+      }
     }
-    const result = await inspectAntigravityAcpAccountQuota(id, { mode: "models", force: true });
+    const result = await syncProfileCatalog(id, { force: true });
     return c.redirect(`${BACK}?acp_notice=${result?.status === "unknown" ? "err_generic" : "models_refreshed"}`);
-  } catch (err) { console.error(`[zenith] ACP model refresh failed for ${id}:`, err.message); return c.redirect(`${BACK}?acp_notice=err_generic`); }
+  } catch (err) {
+    console.error(`[zenith] ACP model refresh failed for ${id}:`, err.message);
+    return c.redirect(`${BACK}?acp_notice=err_generic`);
+  }
 }
 export async function handleAgyAcpPolicy(c) {
   const body = await input(c);

@@ -514,3 +514,5 @@ export function resetAntigravityAcpCatalogForTests() {
   cache = null;
   cacheRaw = null;
 }
+
+export { syncProfileCatalog } from "./profiles.js";

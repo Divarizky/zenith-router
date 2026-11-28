@@ -220,6 +220,8 @@ export function normalizeSessionModelCatalog(
     }
 
     const thinkingLevels = sortLevels([...combinedLevels]);
+    const unknownThinking = thinkingLevels.length === 0 && baseId !== currentModelId && !existing?.levelsSource && /^(claude|gpt|o[1-9]|o[0-9])/i.test(baseId);
+
     let defaultLevel = null;
     if (thinkingLevels.length > 0) {
       if (thoughtOption?.currentValue && thinkingLevels.includes(thoughtOption.currentValue.toLowerCase())) {
@@ -243,7 +245,7 @@ export function normalizeSessionModelCatalog(
       name,
       bucket,
       selectValue,
-      thinkingLevels,
+      thinkingLevels: unknownThinking ? null : thinkingLevels,
       defaultLevel,
       variants,
       levelsSource,
@@ -357,6 +359,9 @@ export function recordAntigravityAcpAccountCatalog(accountId, session, { source 
     invalidateAntigravityAcpAccountCatalog(accountId);
     return parsed;
   }
+  const current = load().get(accountId);
+  const stable = (value) => JSON.stringify({ ...value, syncedAt: 0 });
+  if (current && stable(current) === stable(parsed)) return current;
   load().set(accountId, parsed);
   persist();
   return parsed;
@@ -399,8 +404,9 @@ export function learnAntigravityAcpModelThinking(accountId, modelId, configOptio
   const model = catalog.models.find((m) => m.id === modelId);
   if (!model) return false;
 
-  const combined = sortLevels([...(model.thinkingLevels || []), ...levels]);
+  const combined = sortLevels(levels);
   model.thinkingLevels = combined;
+  model.thinkingLevels = [...combined];
   model.levelsSource = "learned";
   if (!model.defaultLevel && combined.length > 0) {
     model.defaultLevel = thoughtOption.currentValue?.toLowerCase() || (combined.includes("medium") ? "medium" : combined[0]);
@@ -427,12 +433,16 @@ export function resolveAntigravityAcpModelRequest(accountOrCatalog, requestedId,
   const direct = catalog.models.find((m) => m.id === reqClean);
   if (direct) {
     let level = null;
-    if (normEffort && direct.thinkingLevels?.length) {
+    let levelPending = false;
+    if (normEffort && direct.thinkingLevels === null) {
+      level = normEffort;
+      levelPending = true;
+    } else if (normEffort && direct.thinkingLevels?.length) {
       level = clampThinkingLevel(normEffort, direct.thinkingLevels, direct.defaultLevel);
     } else if (direct.selectValue == null && direct.variants && direct.defaultLevel) {
       level = direct.defaultLevel;
     }
-    return { entry: direct, level, viaAlias: false };
+    return { entry: direct, level, viaAlias: false, ...(levelPending ? { levelPending: true } : {}) };
   }
 
   // 2. Suffix alias check (e.g. gemini-4-hydrogen-high)

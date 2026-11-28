@@ -5,6 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { recordAntigravityAcpAccountCatalog } from "./catalog.js";
+import { openAcpSession } from "./session.js";
 import { getActiveAntigravityAcpAccountId, setActiveAntigravityAcpAccount } from "./policy.js";
 import { inspectAntigravityAcpAccountQuota } from "./quota.js";
 import pkg from "../../../package.json" with { type: "json" };
@@ -496,13 +497,7 @@ async function verifyWorker(record) {
     if (!client || typeof client.initialize !== "function" || typeof client.newSession !== "function" || typeof client.close !== "function" || client.cwd !== record.worker.workspace || !path.isAbsolute(client.cwd)) {
       return false;
     }
-    const initialized = await withinDeadline(client.initialize({
-      protocolVersion: 1,
-      clientCapabilities: {},
-      clientInfo: { name: "zenith-router", version: pkg.version },
-    }));
-    if (initialized?.protocolVersion !== 1) return false;
-    const session = await withinDeadline(client.newSession({ cwd: client.cwd, mcpServers: [] }));
+    const session = await withinDeadline(openAcpSession(client, { signal: controller.signal }));
     const ok = typeof session?.sessionId === "string" && session.sessionId.length > 0;
     if (ok && record.accountId) recordAntigravityAcpAccountCatalog(record.accountId, session);
     return ok;

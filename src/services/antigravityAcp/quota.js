@@ -4,6 +4,7 @@ import { createAntigravityAcpTransport } from "./transport.js";
 import { markAntigravityAcpAccountLimited } from "./profiles.js";
 import { parseGroupModelsNote, normalizeGroupKey } from "./buckets.js";
 import { recordAntigravityAcpAccountCatalog } from "./catalog.js";
+import { openAcpSession } from "./session.js";
 
 // Port of Troupe's antigravity_quota_message: the agent reports an exhausted quota as plain text.
 const QUOTA_TITLE = "Usage Limit Reached";
@@ -280,12 +281,7 @@ export async function inspectAntigravityAcpAccountQuota(
         } catch {}
       }
 
-      await client.initialize({ protocolVersion: 1, clientCapabilities: {} });
-      if (timedOut || controller.signal.aborted) {
-        return { status: "unknown", reason: "timeout", resetAt: null, checkedAt: Date.now() };
-      }
-
-      const session = await client.newSession({ cwd: client.cwd || process.cwd(), mcpServers: [] });
+      const session = await openAcpSession(client, { signal: controller.signal });
       if (timedOut || controller.signal.aborted) {
         return { status: "unknown", reason: "timeout", resetAt: null, checkedAt: Date.now() };
       }

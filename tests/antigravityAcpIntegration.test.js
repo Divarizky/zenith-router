@@ -1067,6 +1067,62 @@ test("thinking variant model selection: canonical reasoning_effort and legacy su
   assert.ok(setOpts2.some((o) => o.configId === "thinking_level" && o.value === "high"));
 });
 
+test("first-turn thinking discovery dynamically configures thinking on non-active models", async () => {
+  await reset(TWO_PROFILES);
+  const fakeSession = async () => ({
+    sessionId: "dyn-session-1",
+    configOptions: [
+      {
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue: "gemini-4-hydrogen",
+        options: [
+          { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+          { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+        ],
+      },
+      {
+        id: "thinking_level",
+        category: "thought_level",
+        type: "select",
+        currentValue: "medium",
+        options: [{ value: "low" }, { value: "medium" }, { value: "high" }],
+      },
+    ],
+  });
+
+  const c = fakeClient({ session: fakeSession });
+  c.client.setConfigOption = async (params) => {
+    c.calls.push(["setConfigOption", params]);
+    if (params.configId === "model" && params.value === "claude-sonnet-4-6") {
+      return {
+        configOptions: [
+          { id: "model", category: "model", currentValue: "claude-sonnet-4-6" },
+          { id: "thinking_level", category: "thought_level", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }, { value: "high" }] },
+        ],
+      };
+    }
+    return { configOptions: [] };
+  };
+
+  const res = await executeAntigravityAcp({
+    body: {
+      model: "agy/claude-sonnet-4-6",
+      reasoning_effort: "high",
+      messages: [{ role: "user", content: "hello claude" }],
+    },
+    createClient: async () => c.client,
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-zenith-thinking-level"), "high");
+  const setModelCall = c.calls.find((x) => x[0] === "setConfigOption" && x[1].configId === "model" && x[1].value === "claude-sonnet-4-6");
+  assert.ok(setModelCall, "Must switch model to claude-sonnet-4-6");
+  const setThinkingCall = c.calls.find((x) => x[0] === "setConfigOption" && x[1].configId === "thinking_level" && x[1].value === "high");
+  assert.ok(setThinkingCall, "Must dynamically select high thinking level on first turn");
+});
+
 test("workerRuntimeEnv isolates D-Bus session bus on Linux", () => {
   const env = workerRuntimeEnv({ isolatedHome: "/tmp/agy-test-home" });
   assert.equal(env.HOME, "/tmp/agy-test-home");

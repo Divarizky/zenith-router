@@ -1,6 +1,5 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import pkg from "../../package.json" with { type: "json" };
 import { createAntigravityAcpClient } from "../services/antigravityAcp/client.js";
 import { createAntigravityAcpTransport } from "../services/antigravityAcp/transport.js";
 import { parseAntigravityQuotaMessage } from "../services/antigravityAcp/quota.js";
@@ -10,9 +9,10 @@ import {
   recordAntigravityAcpAccountCatalog,
   resolveAntigravityAcpModelRequest,
   learnAntigravityAcpModelThinking,
-  flattenSelectOptions,
 } from "../services/antigravityAcp/catalog.js";
 import { normalizeEffort } from "../services/antigravityAcp/thinking.js";
+import { openAcpSession, selectModel } from "../services/antigravityAcp/session.js";
+import { mapStopReason, createTurnCollector } from "../services/antigravityAcp/response.js";
 import { bucketForModel } from "../services/antigravityAcp/buckets.js";
 import { maybeAutoSwitchOnLimit, getActiveAntigravityAcpAccountId } from "../services/antigravityAcp/policy.js";
 import { getAntigravityAcpBucketLimits, acquireAntigravityAcpAccountSlot } from "../services/antigravityAcp/profiles.js";
@@ -35,10 +35,6 @@ const createTrustedClient = (workerId, options) => createAntigravityAcpClient(wo
 /** Install a trusted server-side worker adapter; never populated from HTTP input. */
 export function setAntigravityAcpTransportFactory(factory) {
   transportFactory = typeof factory === "function" ? factory : null;
-}
-
-export function getAntigravityAcpTransportFactory() {
-  return transportFactory;
 }
 
 function openAiError(message, type, code, status, extra = {}, headers = {}) {
@@ -229,11 +225,6 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   });
 }
 
-function errorStatus(error, stage) {
-  if (stage === "prompt") return "acp_outcome_unknown";
-  return `acp_${stage}_failed`;
-}
-
 /**
  * Runs the one supported OpenAI-shaped ACP model. Worker failover is only
  * possible before session/prompt for a local preflight failure or coded -32000.
@@ -290,10 +281,9 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     }
     return openAiError("No enabled Antigravity ACP active account is configured", "configuration_error", "acp_active_account_unavailable", 503);
   }
-  const candidates = [candidate];
   let modelMissing = false;
   let ready = null;
-  for (const { profile, binding } of candidates) {
+  for (const { profile, binding } of [candidate]) {
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
     if (!isAntigravityAcpBindingCurrent(binding)) continue;
     let client;
@@ -315,19 +305,8 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       }
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       if (!isAntigravityAcpBindingCurrent(binding)) continue;
-      const initialized = await client.initialize({
-        protocolVersion: 1,
-        clientCapabilities: {},
-        clientInfo: { name: "zenith-router", version: pkg.version },
-      });
-      if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
-      if (!isAntigravityAcpBindingCurrent(binding)) continue;
-      if (initialized?.protocolVersion !== 1) {
-        setStatus("unavailable");
-        return openAiError("ACP worker did not negotiate protocol version 1", "upstream_error", "acp_protocol_version", 502);
-      }
       stage = "session";
-      const session = await client.newSession({ cwd: client.cwd, mcpServers: [] });
+      const session = await openAcpSession(client, { signal, binding, isBindingCurrent: isAntigravityAcpBindingCurrent });
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       if (!isAntigravityAcpBindingCurrent(binding)) continue;
       if (!session || typeof session.sessionId !== "string" || !session.sessionId) {
@@ -343,69 +322,22 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
 
       const resolved = resolveAntigravityAcpModelRequest(catalog, requestedModel, requestedEffort);
       if (!resolved) {
-        const dynamicModel = catalog.models.some((entry) => entry.id === requestedModel);
         modelMissing = true;
         setStatus("ready");
-        if (!dynamicModel) return openAiError(`Model '${requestedModel}' is not available on the active ACP account`, "invalid_request_error", "model_not_found", 404);
-        // The active session can be newer than its persisted discovery catalog; resolve against it below.
-        catalog.models.push({ id: requestedModel, name: requestedModel, selectValue: requestedModel, variants: null, bucket: bucketForModel(requestedModel), thinkingLevels: [] });
+        return openAiError(`Model '${requestedModel}' is not available on the active ACP account`, "invalid_request_error", "model_not_found", 404);
       }
 
-      const resolvedLive = resolveAntigravityAcpModelRequest(catalog, requestedModel, requestedEffort);
+      const resolvedLive = resolved;
       const { entry, level, viaAlias } = resolvedLive;
       if (viaAlias && !warnedSuffixAliases.has(requestedModel)) {
         warnedSuffixAliases.add(requestedModel);
         console.warn(`[acp] deprecated thinking suffix in model ID '${requestedModel}', use reasoning_effort instead`);
       }
 
-      // Check if requestedModel or base model is directly in configOption select options
-      const configOption = Array.isArray(session.configOptions)
-        ? session.configOptions.find((o) => o?.id === catalog.configId)
-        : null;
-      const flatOptions = configOption ? flattenSelectOptions(configOption.options) : [];
-
-      const variantId = level && entry.variants?.[level];
-      const modelSelectVal = entry.selectValue || variantId || entry.id;
-      const isDirectConfigOption = flatOptions.some((o) => o?.value === modelSelectVal);
-
-      let selected = null;
-      if (catalog.method === "config_option" && isDirectConfigOption && typeof client.setConfigOption === "function") {
-        selected = (async () => {
-          const res1 = await client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value: modelSelectVal });
-          let finalRes = res1;
-          if (level) {
-            const opts = res1?.configOptions || session.configOptions;
-            const thoughtOpt = Array.isArray(opts) ? opts.find((o) => o && (o.category === "thought_level" || o.category === "thinking_level" || o.id === "thought_level" || o.id === "thinking_level")) : null;
-            const thinkingId = thoughtOpt?.id || catalog.thinkingConfigId || "thinking_level";
-            const res2 = await client.setConfigOption({ sessionId: session.sessionId, configId: thinkingId, value: level });
-            finalRes = res2 || res1;
-          }
-          return finalRes;
-        })();
-      } else if (level && entry.variants?.[level]) {
-        const variantId = entry.variants[level];
-        if (typeof client.setModel === "function" && catalog.method === "legacy") {
-          selected = client.setModel({ sessionId: session.sessionId, modelId: variantId });
-        } else if (typeof client.setConfigOption === "function" && catalog.configId) {
-          selected = client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value: variantId });
-        } else if (typeof client.setModel === "function") {
-          selected = client.setModel({ sessionId: session.sessionId, modelId: variantId });
-        }
-      } else {
-        if (typeof client.setModel === "function" && catalog.method === "legacy") {
-          selected = client.setModel({ sessionId: session.sessionId, modelId: entry.id });
-        } else if (catalog.method === "config_option" && typeof client.setConfigOption === "function") {
-          selected = client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value: entry.id });
-        } else if (typeof client.setModel === "function") {
-          selected = client.setModel({ sessionId: session.sessionId, modelId: entry.id });
-        }
-      }
-
-      if (!selected) throw Object.assign(new Error("model selection unsupported"), { code: "ACP_MODEL_SELECT_UNSUPPORTED" });
-      const selectResult = await selected;
+      const selectResult = await selectModel(client, session, catalog, resolvedLive);
       if (catalog.method === "config_option" && Array.isArray(selectResult?.configOptions)) {
         const opt = selectResult.configOptions.find((o) => o?.id === catalog.configId);
-        const expectedVal = isDirectConfigOption ? modelSelectVal : (level && entry.variants?.[level] ? entry.variants[level] : modelSelectVal);
+        const expectedVal = (level && entry.variants?.[level]) || entry.id;
         if (opt && opt.currentValue !== undefined && opt.currentValue !== expectedVal) {
           throw Object.assign(new Error("model selection not applied"), { code: "ACP_MODEL_SELECT_REJECTED" });
         }
@@ -450,7 +382,8 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         return openAiError("The active Antigravity ACP account is unavailable", "upstream_error", "acp_active_account_unavailable", 503);
       }
       setStatus(error?.code === -32000 ? "needs_login" : "unavailable");
-      return openAiError("ACP worker request failed; no automatic replay was attempted", "upstream_error", errorStatus(error, stage), 502);
+      const errorCode = error?.code === "ACP_PROTOCOL_VERSION" ? "acp_protocol_version" : stage === "prompt" ? "acp_outcome_unknown" : `acp_${stage}_failed`;
+      return openAiError("ACP worker request failed; no automatic replay was attempted", "upstream_error", errorCode, 502);
     } finally {
       if (!keepClient) {
         try { await client?.close?.(); } catch {}
@@ -482,14 +415,8 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     return response;
   }
 
-  const output = [];
-  const onUpdate = (params) => {
-    if (params?.sessionId === ready.sessionId) {
-      const text = appendTextFromUpdate(params);
-      if (text) output.push(text);
-    }
-  };
-  const unsubscribe = typeof ready.client.onUpdate === "function" ? ready.client.onUpdate(onUpdate) : () => {};
+  const collector = createTurnCollector(ready.sessionId);
+  const unsubscribe = typeof ready.client.onUpdate === "function" ? ready.client.onUpdate(collector.onUpdate) : () => {};
   const cancelOnAbort = () => { void notifyCancel(ready.client, ready.sessionId).finally(() => ready.client.close?.()).catch(() => {}); };
   signal?.addEventListener("abort", cancelOnAbort, { once: true });
   try {
@@ -497,10 +424,12 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     const result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: promptText }] });
     if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
     const stopReason = result?.stopReason;
-    if (!["end_turn", "max_tokens", "max_turn_requests", "refusal"].includes(stopReason)) {
+    const finishReason = mapStopReason(stopReason);
+    if (!finishReason) {
       return openAiError("ACP worker returned an invalid turn result", "upstream_error", "acp_protocol_error", 502);
     }
-    const quota = parseAntigravityQuotaMessage(output.join(""));
+    const text = collector.text();
+    const quota = parseAntigravityQuotaMessage(text);
     if (quota) {
       // The prompt was already dispatched: report the limit, never replay on another account.
       markAntigravityAcpAccountLimited(ready.accountId, quota.resetAt, ready.bucket);
@@ -512,7 +441,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model: body.model,
-      choices: [{ index: 0, message: { role: "assistant", content: output.join("") }, finish_reason: ["max_tokens", "max_turn_requests"].includes(stopReason) ? "length" : "stop" }],
+      choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: finishReason }],
     }), {
       status: 200,
       headers: {

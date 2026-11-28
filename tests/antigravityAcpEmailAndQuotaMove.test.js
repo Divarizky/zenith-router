@@ -223,8 +223,9 @@ test("2. Google OAuth email resolution exchanges refresh_token for userinfo emai
     );
     await setAntigravityAcpProfiles([{ id: ID_CATALOG_SYNC, name: "Akun 1", enabled: true }]);
     const mockClient = {
-      initialize: async () => ({}),
-      newSession: async () => ({ configOptions: [] }),
+      cwd: process.cwd(),
+      initialize: async () => ({ protocolVersion: 1 }),
+      newSession: async () => ({ sessionId: "refresh-session", configOptions: [] }),
     };
     await syncProfileCatalog(ID_CATALOG_SYNC, { createClient: async () => mockClient, fetchFn: rejectingFetch });
     const afterCatalogSync = getAntigravityAcpProfiles();

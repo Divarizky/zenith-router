@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { getActiveAntigravityAcpAccountId, resolveActiveAccount, setActiveAntigravityAcpAccount } from "./policy.js";
 import { getSetting, setSetting } from "../settings.js";
 import { getAntigravityAcpCachedQuota, inspectAntigravityAcpAccountQuota } from "./quota.js";
@@ -11,6 +10,7 @@ import {
   registerPendingAntigravityAcpAccount, unregisterPendingAntigravityAcpAccount, isPendingAntigravityAcpAccount, verifyAntigravityAcpWorkerHealth,
 } from "./workers.js";
 import { DEFAULT_LIMIT_MS } from "./quota.js";
+import { readAccountToken } from "./tokens.js";
 import { resetAntigravityAcpCatalogForTests, getAntigravityAcpAccountCatalog, invalidateAntigravityAcpAccountCatalog, getAntigravityAcpMergedModels, resolveAntigravityAcpModelRequest } from "./catalog.js";
 
 const ENABLED_SETTING = "antigravity_acp_enabled";
@@ -250,20 +250,11 @@ export async function setAntigravityAcpProfiles(profiles, { expectedGeneration =
  */
 export async function fetchAntigravityAcpGoogleEmail(accountId, { timeoutMs = 4000, fetchFn = globalThis.fetch } = {}) {
   if (!isValidAccountId(accountId)) return null;
-  let tokenData = null;
-  const paths = accountPaths(accountId);
-  for (const tokenPath of [paths.agyCliTokenFile, paths.agyTokenFile, paths.tokenFile]) {
-    try {
-      tokenData = JSON.parse(await readFile(tokenPath, "utf-8"));
-      if (tokenData && typeof tokenData === "object") break;
-    } catch {}
-  }
-  if (!tokenData || typeof tokenData !== "object") return null;
+  const tokenData = await readAccountToken(accountId);
+  if (!tokenData) return null;
 
   // 1. Fast path: check id_token_email directly (agy acp v1.5.18 format)
-  const idTokenEmail = typeof tokenData.id_token_email === "string" ? tokenData.id_token_email.trim()
-    : typeof tokenData.token?.id_token_email === "string" ? tokenData.token.id_token_email.trim()
-    : null;
+  const idTokenEmail = typeof tokenData.email === "string" ? tokenData.email.trim() : null;
   if (idTokenEmail && idTokenEmail.includes("@") && normalizeAccountName(idTokenEmail)) {
     return idTokenEmail;
   }
@@ -283,36 +274,19 @@ export async function fetchAntigravityAcpGoogleEmail(accountId, { timeoutMs = 40
     }
   };
 
-  const tokenObj = tokenData.token && typeof tokenData.token === "object" ? tokenData.token : null;
-
-  const directAccessToken = (typeof tokenData.access_token === "string" && tokenData.access_token.trim())
-    || (typeof tokenObj?.access_token === "string" && tokenObj.access_token.trim())
-    || null;
+  const directAccessToken = tokenData.accessToken;
 
   if (directAccessToken) {
     const directEmail = await tryUserinfo(directAccessToken);
     if (directEmail) return directEmail;
   }
 
-  const clientId = (typeof tokenData.client_id === "string" && tokenData.client_id.trim())
-    || (typeof tokenObj?.client_id === "string" && tokenObj.client_id.trim())
-    || null;
+  const clientId = tokenData.clientId;
+  const clientSecret = tokenData.clientSecret;
+  const refreshToken = tokenData.refreshToken;
+  if (tokenData.source === "agyCli" && idTokenEmail) return idTokenEmail;
 
-  const clientSecret = (typeof tokenData.client_secret === "string" && tokenData.client_secret.trim())
-    || (typeof tokenObj?.client_secret === "string" && tokenObj.client_secret.trim())
-    || null;
-
-  const refreshToken = (typeof tokenData.refresh_token === "string" && tokenData.refresh_token.trim())
-    || (typeof tokenObj?.refresh_token === "string" && tokenObj.refresh_token.trim())
-    || null;
-
-  const rawTokenUri = (typeof tokenData.token_uri === "string" && tokenData.token_uri.trim())
-    || (typeof tokenObj?.token_uri === "string" && tokenObj.token_uri.trim())
-    || null;
-
-  const tokenUri = rawTokenUri && rawTokenUri.startsWith("https://")
-    ? rawTokenUri
-    : "https://oauth2.googleapis.com/token";
+  const tokenUri = tokenData.tokenUri;
 
   if (!clientId || !clientSecret || !refreshToken) return null;
 

@@ -253,7 +253,7 @@ test("learnAntigravityAcpModelThinking: updates catalog with learned thinking op
 
   recordAntigravityAcpAccountCatalog(accountId, session);
   const catBefore = getAntigravityAcpAccountCatalog(accountId);
-  assert.deepEqual(catBefore.models[0].thinkingLevels, []);
+  assert.equal(catBefore.models[0].thinkingLevels, null);
 
   // Simulate set_config_option response with thought_level options
   const learnedOptions = [

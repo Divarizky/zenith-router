@@ -28,6 +28,8 @@ export function setAntigravityAcpProvisionRootForTests(rootPath) {
 // Prefer the current agy CLI; retain compatibility with standalone ACP server builds.
 const SERVER_NAMES = process.platform === "win32" ? ["agy.exe", "agy_acp_server.exe"] : ["agy", "agy_acp_server.par", "agy_acp_server"];
 
+export function TOKEN_FILES(paths) { return [paths.agyCliTokenFile, paths.agyTokenFile, paths.tokenFile]; }
+
 /** Fixed argv for a resolved binary; never derived from requests. */
 export function serverArgsFor(binary) {
   if (typeof binary !== "string") return [];
@@ -129,7 +131,7 @@ export function resetAntigravityAcpWorkerStateForTests() {
 /** Login state from file presence/size only; the token contents are never read. */
 export function accountHasLoginFile(accountId) {
   const paths = accountPaths(accountId);
-  for (const file of [paths.agyCliTokenFile, paths.agyTokenFile, paths.tokenFile]) {
+  for (const file of TOKEN_FILES(paths)) {
     try {
       const info = lstatSync(file);
       if (info.isFile() && info.size > 0) return true;
@@ -204,9 +206,7 @@ export async function removeAntigravityAcpAccountDirs(accountId) {
     return error?.code === "ENOENT";
   }
   try {
-    await rm(paths.tokenFile, { force: true });
-    await rm(paths.agyTokenFile, { force: true });
-    await rm(paths.agyCliTokenFile, { force: true });
+    for (const file of TOKEN_FILES(paths)) await rm(file, { force: true });
     await rm(paths.businessTokenFile, { force: true });
     await rm(paths.root, { recursive: true, force: true });
     return true;

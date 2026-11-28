@@ -25,15 +25,18 @@ export function setAntigravityAcpProvisionRootForTests(rootPath) {
   provisionRootOverride = typeof rootPath === "string" && path.isAbsolute(rootPath) ? rootPath : null;
 }
 
-// Troupe registry: Linux/macOS ship `agy_acp_server.par` (Linux with `--uid=`); a plain `agy_acp_server` is also accepted.
-const SERVER_NAMES = process.platform === "win32" ? ["agy_acp_server.exe"] : ["agy_acp_server.par", "agy_acp_server"];
+// Prefer the current agy CLI; retain compatibility with standalone ACP server builds.
+const SERVER_NAMES = process.platform === "win32" ? ["agy.exe", "agy_acp_server.exe"] : ["agy", "agy_acp_server.par", "agy_acp_server"];
 
 /** Fixed argv for a resolved binary; never derived from requests. */
 export function serverArgsFor(binary) {
-  return process.platform === "linux" && typeof binary === "string" && path.basename(binary).endsWith(".par") ? ["--uid="] : [];
+  if (typeof binary !== "string") return [];
+  const name = binary.split(/[\\/]/).at(-1).toLowerCase();
+  if (name === "agy" || name === "agy.exe") return ["acp"];
+  return process.platform === "linux" && name === "agy_acp_server.par" ? ["--uid="] : [];
 }
 
-/** Official ACP server only. The `agy` CLI is deliberately not a fallback: it is not isolated per account. */
+/** Binary discovery remains constrained to trusted, absolute paths. */
 function candidatePaths() {
   if (discoveryPathsOverride) return discoveryPathsOverride;
   const home = os.homedir();
@@ -94,6 +97,8 @@ export function accountPaths(accountId) {
   const home = path.join(root, "home");
   return { root, home, run: path.join(home, "run"), appdata: path.join(root, "appdata"), workspace: path.join(root, "workspace"),
     tokenFile: path.join(home, ".gemini", "antigravity-acp", "acp_token.json"),
+    agyTokenFile: path.join(home, ".gemini", "oauth_creds.json"),
+    agyCliTokenFile: path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
     businessTokenFile: path.join(home, ".gemini", "antigravity-acp", "acp_business_token.json") };
 }
 
@@ -123,10 +128,14 @@ export function resetAntigravityAcpWorkerStateForTests() {
 
 /** Login state from file presence/size only; the token contents are never read. */
 export function accountHasLoginFile(accountId) {
-  try {
-    const info = lstatSync(accountPaths(accountId).tokenFile);
-    return info.isFile() && info.size > 0;
-  } catch { return false; }
+  const paths = accountPaths(accountId);
+  for (const file of [paths.agyCliTokenFile, paths.agyTokenFile, paths.tokenFile]) {
+    try {
+      const info = lstatSync(file);
+      if (info.isFile() && info.size > 0) return true;
+    } catch {}
+  }
+  return false;
 }
 
 /** Environment for an isolated worker; GEMINI_HOME and file storage keep Agy state inside the account folder. */
@@ -136,6 +145,7 @@ export function workerRuntimeEnv(worker) {
     HOME: worker.isolatedHome,
     GEMINI_HOME: path.join(worker.isolatedHome, ".gemini"),
     AGY_ACP_FORCE_FILE_STORAGE: "1",
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
   };
   if (process.platform === "win32") {
     env.USERPROFILE = worker.isolatedHome;
@@ -195,6 +205,8 @@ export async function removeAntigravityAcpAccountDirs(accountId) {
   }
   try {
     await rm(paths.tokenFile, { force: true });
+    await rm(paths.agyTokenFile, { force: true });
+    await rm(paths.agyCliTokenFile, { force: true });
     await rm(paths.businessTokenFile, { force: true });
     await rm(paths.root, { recursive: true, force: true });
     return true;

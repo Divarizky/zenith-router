@@ -239,19 +239,42 @@ export async function setAntigravityAcpProfiles(profiles, { expectedGeneration =
 }
 
 /**
- * Safely fetches user's Google account email using stored OAuth refresh_token in acp_token.json.
+ * Safely resolves the Google email from the agy CLI or legacy ACP token file.
  * Strict: Never logs, echoes, or exposes tokens. Fail-safe with short timeout.
  */
 export async function fetchAntigravityAcpGoogleEmail(accountId, { timeoutMs = 4000, fetchFn = globalThis.fetch } = {}) {
   if (!isValidAccountId(accountId)) return null;
   let tokenData = null;
-  try {
-    const raw = await readFile(accountPaths(accountId).tokenFile, "utf-8");
-    tokenData = JSON.parse(raw);
-  } catch {
-    return null;
+  const paths = accountPaths(accountId);
+  for (const tokenPath of [paths.agyCliTokenFile, paths.agyTokenFile, paths.tokenFile]) {
+    try {
+      tokenData = JSON.parse(await readFile(tokenPath, "utf-8"));
+      if (tokenData && typeof tokenData === "object") break;
+    } catch {}
   }
   if (!tokenData || typeof tokenData !== "object") return null;
+
+  const tryUserinfo = async (token) => {
+    try {
+      const userinfoRes = await fetchFn("https://www.googleapis.com/oauth2/v2/userinfo", {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!userinfoRes.ok) return null;
+      const userinfo = await userinfoRes.json().catch(() => null);
+      const email = typeof userinfo?.email === "string" ? userinfo.email.trim() : null;
+      return email && email.includes("@") && normalizeAccountName(email) ? email : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const directAccessToken = typeof tokenData.access_token === "string" ? tokenData.access_token.trim() : null;
+  if (directAccessToken) {
+    const directEmail = await tryUserinfo(directAccessToken);
+    if (directEmail) return directEmail;
+  }
+
   const clientId = typeof tokenData.client_id === "string" ? tokenData.client_id.trim() : null;
   const clientSecret = typeof tokenData.client_secret === "string" ? tokenData.client_secret.trim() : null;
   const refreshToken = typeof tokenData.refresh_token === "string" ? tokenData.refresh_token.trim() : null;
@@ -275,20 +298,10 @@ export async function fetchAntigravityAcpGoogleEmail(accountId, { timeoutMs = 40
     });
     if (!tokenRes.ok) return null;
     const tokenJson = await tokenRes.json().catch(() => null);
-    const accessToken = typeof tokenJson?.access_token === "string" ? tokenJson.access_token.trim() : null;
-    if (!accessToken) return null;
+    const refreshedAccessToken = typeof tokenJson?.access_token === "string" ? tokenJson.access_token.trim() : null;
+    if (!refreshedAccessToken) return null;
 
-    const userinfoRes = await fetchFn("https://www.googleapis.com/oauth2/v2/userinfo", {
-      headers: { Authorization: `Bearer ${accessToken}` },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!userinfoRes.ok) return null;
-    const userinfo = await userinfoRes.json().catch(() => null);
-    const email = typeof userinfo?.email === "string" ? userinfo.email.trim() : null;
-    if (email && email.includes("@") && normalizeAccountName(email)) {
-      return email;
-    }
-    return null;
+    return await tryUserinfo(refreshedAccessToken);
   } catch {
     return null;
   }

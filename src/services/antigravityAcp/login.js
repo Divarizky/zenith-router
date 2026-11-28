@@ -597,6 +597,8 @@ export async function startAntigravityAcpLogin(binding, accountId) {
         if (!record.shimDir) { failRecord(record, "login_unavailable"); return genericFailure("login_unavailable"); }
         env.PATH = `${record.shimDir}:${env.PATH}`;
         env.BROWSER = path.join(record.shimDir, "xdg-open");
+        // agy ACP checks for a graphical display before invoking its browser opener.
+        if (!env.DISPLAY && !env.WAYLAND_DISPLAY) env.DISPLAY = ":0";
         startShimWatcher(record);
       }
       child = spawnFn(record.worker.loginLauncher, record.worker.loginLauncherArgs || [], {

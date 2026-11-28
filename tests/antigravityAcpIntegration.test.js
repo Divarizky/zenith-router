@@ -242,7 +242,7 @@ test("ACP worker client uses only allowlisted launch data and ACP v1 methods", a
     return transport;
   });
   assert.deepEqual(calls[0], ["spawn", {
-    command: "/test/agy-1", args: ["acp", "--stdio"], cwd: "/test/worker-1", env: { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", HOME: "/test/isolated-home", GEMINI_HOME: "/test/isolated-home/.gemini", AGY_ACP_FORCE_FILE_STORAGE: "1", ...(process.platform === "linux" ? { DBUS_SESSION_BUS_ADDRESS: "disabled:", XDG_RUNTIME_DIR: "/test/isolated-home/run" } : {}) },
+    command: "/test/agy-1", args: ["acp", "--stdio"], cwd: "/test/worker-1", env: { PATH: "/usr/bin:/bin", LANG: "C.UTF-8", HOME: "/test/isolated-home", GEMINI_HOME: "/test/isolated-home/.gemini", AGY_ACP_FORCE_FILE_STORAGE: "1", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", ...(process.platform === "linux" ? { DBUS_SESSION_BUS_ADDRESS: "disabled:", XDG_RUNTIME_DIR: "/test/isolated-home/run" } : {}) },
   }]);
   assert.equal(calls[0][1].env.HOME, "/test/isolated-home");
   assert.equal("token" in calls[0][1].env, false);
@@ -1036,6 +1036,7 @@ test("workerRuntimeEnv isolates D-Bus session bus on Linux", () => {
   assert.equal(env.HOME, "/tmp/agy-test-home");
   assert.equal(env.GEMINI_HOME, path.join("/tmp/agy-test-home", ".gemini"));
   assert.equal(env.AGY_ACP_FORCE_FILE_STORAGE, "1");
+  assert.equal(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
   if (process.platform === "linux") {
     assert.equal(env.DBUS_SESSION_BUS_ADDRESS, "disabled:");
     assert.equal(env.XDG_RUNTIME_DIR, path.join("/tmp/agy-test-home", "run"));

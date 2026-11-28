@@ -99,6 +99,7 @@ test("happy path uses the trusted login launcher, verifies ACP v1, and marks the
         HOME: WORKER.isolatedHome,
         GEMINI_HOME: `${WORKER.isolatedHome}/.gemini`,
         AGY_ACP_FORCE_FILE_STORAGE: "1",
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
         ...(process.platform === "linux" ? { DBUS_SESSION_BUS_ADDRESS: "disabled:", XDG_RUNTIME_DIR: `${WORKER.isolatedHome}/run` } : {}),
       });
       assert.equal(options.cwd, WORKER.workspace);
@@ -693,8 +694,10 @@ test("official ACP login: initialize, authenticate(oauth-personal), URL from eli
     assert.equal(spawned.command, (await import("node:fs/promises")).realpath ? await (await import("node:fs/promises")).realpath(binary) : binary);
     assert.deepEqual(spawned.args, []);
     assert.equal(spawned.options.env.AGY_ACP_FORCE_FILE_STORAGE, "1");
+    assert.equal(spawned.options.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1");
     assert.ok(spawned.options.env.HOME.includes("/home"));
     assert.equal(spawned.options.env.GEMINI_HOME, `${spawned.options.env.HOME}/.gemini`);
+    assert.equal(spawned.options.env.DISPLAY, process.env.DISPLAY || ":0");
     assert.deepEqual(sent.map((m) => m.method).slice(0, 2), ["initialize", "authenticate"]);
     assert.equal(sent[1].params.methodId, "oauth-personal");
     const done = await submitAntigravityAcpLogin({ attemptId: started.attemptId, binding: "s", code: "secret-code-xyz" });
@@ -718,15 +721,24 @@ test("official ACP login failures: initialize error, authenticate error, and mis
   }
 });
 
-test("agy CLI is never discovered: only agy_acp_server qualifies", async () => {
+test("agy CLI is eligible for discovery", async () => {
   await withRealWorkers(async ({ dir, workers }) => {
     const { writeFile, chmod } = await import("node:fs/promises");
     const pathMod = await import("node:path");
     const cli = pathMod.join(dir, "agy");
     await writeFile(cli, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     await chmod(cli, 0o700);
-    workers.setAntigravityAcpAutoDiscoveryForTests([]);
-    assert.deepEqual(await workers.getAntigravityAcpWorkers(), []);
+    workers.setAntigravityAcpAutoDiscoveryForTests([cli]);
+    await setAntigravityAcpProfiles([ACCOUNT]);
+    const [worker] = await workers.getAntigravityAcpWorkers();
+    assert.equal(worker.launcher, cli);
+    assert.deepEqual(worker.launcherArgs, ["acp"]);
+    assert.equal(workers.accountHasLoginFile(ID), false);
+    const tokenPath = workers.accountPaths(ID).agyTokenFile;
+    await (await import("node:fs/promises")).mkdir(pathMod.dirname(tokenPath), { recursive: true });
+    await writeFile(tokenPath, '{"refresh_token":"sensitive"}');
+    assert.equal(workers.accountHasLoginFile(ID), true);
+    assert.equal(await workers.removeAntigravityAcpAccountDirs(ID), true);
   });
 });
 
@@ -745,5 +757,7 @@ test(".par binary is discovered and gets --uid= on Linux only; plain binary gets
     assert.deepEqual(worker.launcherArgs, expected);
     assert.deepEqual(worker.loginLauncherArgs, expected);
     assert.deepEqual(workers.serverArgsFor("/x/agy_acp_server"), []);
+    assert.deepEqual(workers.serverArgsFor("/x/agy"), ["acp"]);
+    assert.deepEqual(workers.serverArgsFor("C:\\tools\\agy.exe"), ["acp"]);
   });
 });

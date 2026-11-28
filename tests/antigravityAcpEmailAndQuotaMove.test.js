@@ -71,10 +71,10 @@ test("2. Google OAuth email resolution exchanges refresh_token for userinfo emai
   resetAntigravityAcpRuntimeStateForTests();
 
   try {
-    const tokenDir = path.join(dir, TEST_ID, "home", ".gemini", "antigravity-acp");
+    const tokenDir = path.join(dir, TEST_ID, "home", ".gemini");
     await mkdir(tokenDir, { recursive: true });
     await writeFile(
-      path.join(tokenDir, "acp_token.json"),
+      path.join(tokenDir, "oauth_creds.json"),
       JSON.stringify({
         client_id: "fake-client-id",
         client_secret: "fake-client-secret",
@@ -124,6 +124,21 @@ test("2. Google OAuth email resolution exchanges refresh_token for userinfo emai
     const afterManual = getAntigravityAcpProfiles();
     assert.equal(afterManual[0].name, "Work Profile");
     assert.equal(afterManual[0].email, "boss@example.com");
+
+    // Test direct resolution from agyCliTokenFile (antigravity-oauth-token) with access_token
+    const cliTokenDir = path.join(dir, "11112222333344445555666677778888", "home", ".gemini", "antigravity-cli");
+    await mkdir(cliTokenDir, { recursive: true });
+    await writeFile(
+      path.join(cliTokenDir, "antigravity-oauth-token"),
+      JSON.stringify({
+        access_token: "fake-access-token",
+        token_type: "Bearer",
+        refresh_token: "fake-refresh-token",
+        expiry: "2099-01-01T00:00:00Z",
+      })
+    );
+    const directEmail = await fetchAntigravityAcpGoogleEmail("11112222333344445555666677778888", { fetchFn: mockFetch });
+    assert.equal(directEmail, "boss@example.com");
   } finally {
     setAntigravityAcpProvisionRootForTests(null);
     await rm(dir, { recursive: true, force: true });

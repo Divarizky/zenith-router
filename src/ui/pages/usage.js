@@ -5,6 +5,7 @@ import { getActiveProviders } from "../../services/trafficGuard.js";
 import { getQuotaSyncIntervalMs } from "../../services/quotaSync.js";
 import { getConnections } from "../../db/index.js";
 import { getAllProviders, getProvider, getProviderModels } from "../../providers/index.js";
+import { listAntigravityAcpProfiles } from "../../services/antigravityAcp/profiles.js";
 import { renderLayout } from "../layout.js";
 import { escapeHtml } from "../html.js";
 import { getProviderIconPath } from "../assets.js";
@@ -40,6 +41,12 @@ function buildTopologyData(stats) {
       if (conn.is_active !== 1) continue;
       const key = String(conn.provider).toLowerCase();
       activeByProvider.set(key, (activeByProvider.get(key) || 0) + 1);
+    }
+  } catch {}
+  try {
+    const acpProfiles = listAntigravityAcpProfiles().filter((a) => a.enabled);
+    if (acpProfiles.length > 0) {
+      activeByProvider.set("antigravity", (activeByProvider.get("antigravity") || 0) + acpProfiles.length);
     }
   } catch {}
 
@@ -1860,10 +1867,27 @@ function quotaRows(q) {
   }
 
   if (rows.length === 0) {
-    if (q.type === "reset_time") {
+    if (q.buckets && typeof q.buckets === "object" && Object.keys(q.buckets).length > 0) {
+      for (const [bKey, bInfo] of Object.entries(q.buckets)) {
+        const bLabel = bKey === "claude_gpt" ? "Claude & GPT models" : bKey === "gemini" ? "Gemini Models" : bKey;
+        const rem = bInfo?.remainingPercent != null ? bInfo.remainingPercent : bInfo?.status === "limited" ? 0 : 100;
+        rows.push({
+          label: bLabel,
+          remaining: rem,
+          used: bInfo?.status === "limited" ? "Limited" : `${Math.round(rem)}% remaining`,
+          reset: bInfo?.resetAt || null,
+        });
+      }
+    } else if (q.type === "reset_time") {
       const statusLabel = q.status ? `Status: ${q.status}` : "Active";
       rows.push({
-        label: "ACP Session Quota",
+        label: "Gemini Models",
+        remaining: q.status === "limited" ? 0 : 100,
+        used: statusLabel,
+        reset: q.reset_at || null,
+      });
+      rows.push({
+        label: "Claude & GPT models",
         remaining: q.status === "limited" ? 0 : 100,
         used: statusLabel,
         reset: q.reset_at || null,

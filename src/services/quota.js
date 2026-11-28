@@ -2,7 +2,8 @@ import { getConnectionById, getConnections, mergeConnectionCredentials } from ".
 import { fetchLiveQuota } from "./quota/index.js";
 import { canRefresh, needsTokenRefresh, refreshOAuthToken } from "./tokenRefresh.js";
 import { logQuiet } from "./logger.js";
-import { listAntigravityAcpProfiles } from "./antigravityAcp/profiles.js";
+import { listAntigravityAcpProfiles, syncAntigravityAcpAccountEmail } from "./antigravityAcp/profiles.js";
+import { getAccounts } from "./antigravityAcp/accounts.js";
 import { inspectAntigravityAcpAccountQuota } from "./antigravityAcp/quota.js";
 
 let customQuotaFetcher = null;
@@ -233,7 +234,8 @@ export function getAllQuotaStatus() {
 
       list.push({
         id: `acp-${account.id}`,
-        name: account.name,
+        name: account.email && account.name !== account.email ? `${account.name} (${account.email})` : account.name,
+        email: account.email || null,
         provider: "antigravity",
         auth_type: "oauth",
         is_active: account.enabled ? 1 : 0,
@@ -260,7 +262,12 @@ export async function handleSyncQuotaForm(c) {
   if (rawId.startsWith("acp-")) {
     const acpAccountId = rawId.slice(4);
     try {
-      await inspectAntigravityAcpAccountQuota(acpAccountId, { force: true });
+      await inspectAntigravityAcpAccountQuota(acpAccountId, { mode: "quota", force: true });
+      const accounts = getAccounts();
+      const acct = accounts.find((a) => a.id === acpAccountId);
+      if (!acct?.email || /^Akun\s+\d+$/i.test(acct?.name)) {
+        await syncAntigravityAcpAccountEmail(acpAccountId).catch(() => null);
+      }
     } catch (err) {
       console.error(`[zenith] ACP Quota sync failed for account ${acpAccountId}:`, err.message);
     }

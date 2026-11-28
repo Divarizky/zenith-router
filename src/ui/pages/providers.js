@@ -1072,15 +1072,16 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
         </tr>`;
   };
 
+  const isBuiltInFree = (m) => (p.category === "free" && m.source === "synced") || m.free === true;
   const modelRows = [
-    ...builtInModels.map((m) => modelRow(m.id, m.name, m.source, null, m.source === "synced", { ...(m.capabilities || {}), thinking_levels: m.thinkingLevels || m.capabilities?.thinking_levels, default_thinking_level: m.defaultLevel, bucket: m.bucket, availability: m.availability })),
+    ...builtInModels.map((m) => modelRow(m.id, m.name, m.source, null, isBuiltInFree(m), { ...(m.capabilities || {}), thinking_levels: m.thinkingLevels || m.capabilities?.thinking_levels, default_thinking_level: m.defaultLevel, bucket: m.bucket, availability: m.availability })),
     ...importedModels.map((m) => modelRow(m.model_id, m.name, "imported", null, m.is_free === 1, resolveCapabilities(m.model_id))),
     ...customModels.map((m) => modelRow(m.model_id, m.name, "custom", m.id, false, resolveCapabilities(m.model_id))),
   ].join("");
   const totalModels = builtInModels.length + importedModels.length + customModels.length;
 
   const allModelsList = [
-    ...builtInModels.map((m) => ({ id: m.id, isFree: m.source === "synced", caps: m.capabilities, custom: false })),
+    ...builtInModels.map((m) => ({ id: m.id, isFree: isBuiltInFree(m), caps: m.capabilities, custom: false })),
     ...importedModels.map((m) => ({ id: m.model_id, isFree: m.is_free === 1, caps: resolveCapabilities(m.model_id), custom: false })),
     ...customModels.map((m) => ({ id: m.model_id, isFree: false, caps: resolveCapabilities(m.model_id), custom: true })),
   ];

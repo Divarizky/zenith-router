@@ -58,7 +58,7 @@ export async function syncAllQuotas({ minAgeMs = 0, quiet = false, includeAcp = 
       const acpProfiles = includeAcp === "active" ? activeProfiles : includeAcp === "all" ? allProfiles : [];
       for (const acp of acpProfiles) {
         try {
-          const quota = await inspectAntigravityAcpAccountQuota(acp.id, { force: true });
+          const quota = await inspectAntigravityAcpAccountQuota(acp.id, { mode: "quota", force: true });
           results[`acp-${acp.id}`] = { ok: true, quota };
           synced++;
         } catch (err) {

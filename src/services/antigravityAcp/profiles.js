@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { getActiveAntigravityAcpAccountId, resolveActiveAccount, setActiveAntigravityAcpAccount } from "./policy.js";
 import { getSetting, setSetting } from "../settings.js";
 import { getAntigravityAcpCachedQuota } from "./quota.js";
@@ -6,7 +7,7 @@ import {
   ACCOUNTS_SETTING, accountNameKey, getAccounts, nextDefaultAccountName, normalizeAccountName, validateAccounts, workerIdForAccount, isValidAccountId,
 } from "./accounts.js";
 import {
-  accountHasLoginFile, getAntigravityAcpWorker, isDerivedWorkerMode, provisionAntigravityAcpAccountDirs, removeAntigravityAcpAccountDirs,
+  accountHasLoginFile, accountPaths, getAntigravityAcpWorker, isDerivedWorkerMode, provisionAntigravityAcpAccountDirs, removeAntigravityAcpAccountDirs,
   registerPendingAntigravityAcpAccount, unregisterPendingAntigravityAcpAccount, isPendingAntigravityAcpAccount, verifyAntigravityAcpWorkerHealth,
 } from "./workers.js";
 import { DEFAULT_LIMIT_MS } from "./quota.js";
@@ -148,11 +149,20 @@ export async function discardPendingAntigravityAcpAccount(accountId) {
 }
 
 /** Lists a verified pending account under the first free default name. Append-only: no generation bump. */
-export function commitNewAntigravityAcpAccount(accountId) {
+export function commitNewAntigravityAcpAccount(accountId, initialName = null, email = null) {
   if (!isPendingAntigravityAcpAccount(accountId)) return { ok: false, reason: "stale" };
   const current = getAccounts();
   if (current.some((a) => a.id === accountId)) return { ok: true, account: current.find((a) => a.id === accountId) };
-  const account = { id: accountId, name: nextDefaultAccountName(current), enabled: true };
+  let chosenName = null;
+  if (initialName && normalizeAccountName(initialName) && !current.some((a) => accountNameKey(a.name) === accountNameKey(initialName))) {
+    chosenName = normalizeAccountName(initialName);
+  } else if (email && normalizeAccountName(email) && !current.some((a) => accountNameKey(a.name) === accountNameKey(email))) {
+    chosenName = normalizeAccountName(email);
+  } else {
+    chosenName = nextDefaultAccountName(current);
+  }
+  const account = { id: accountId, name: chosenName, enabled: true };
+  if (email && typeof email === "string") account.email = email;
   if (!writeAccounts([...current, account], { bump: false })) return { ok: false, reason: "invalid" };
   unregisterPendingAntigravityAcpAccount(accountId);
   return { ok: true, account: { ...account } };
@@ -229,6 +239,97 @@ export async function setAntigravityAcpProfiles(profiles, { expectedGeneration =
 }
 
 /**
+ * Safely fetches user's Google account email using stored OAuth refresh_token in acp_token.json.
+ * Strict: Never logs, echoes, or exposes tokens. Fail-safe with short timeout.
+ */
+export async function fetchAntigravityAcpGoogleEmail(accountId, { timeoutMs = 4000, fetchFn = globalThis.fetch } = {}) {
+  if (!isValidAccountId(accountId)) return null;
+  let tokenData = null;
+  try {
+    const raw = await readFile(accountPaths(accountId).tokenFile, "utf-8");
+    tokenData = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!tokenData || typeof tokenData !== "object") return null;
+  const clientId = typeof tokenData.client_id === "string" ? tokenData.client_id.trim() : null;
+  const clientSecret = typeof tokenData.client_secret === "string" ? tokenData.client_secret.trim() : null;
+  const refreshToken = typeof tokenData.refresh_token === "string" ? tokenData.refresh_token.trim() : null;
+  const tokenUri = typeof tokenData.token_uri === "string" && tokenData.token_uri.startsWith("https://")
+    ? tokenData.token_uri.trim()
+    : "https://oauth2.googleapis.com/token";
+
+  if (!clientId || !clientSecret || !refreshToken) return null;
+
+  try {
+    const tokenRes = await fetchFn(tokenUri, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: refreshToken,
+      }).toString(),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!tokenRes.ok) return null;
+    const tokenJson = await tokenRes.json().catch(() => null);
+    const accessToken = typeof tokenJson?.access_token === "string" ? tokenJson.access_token.trim() : null;
+    if (!accessToken) return null;
+
+    const userinfoRes = await fetchFn("https://www.googleapis.com/oauth2/v2/userinfo", {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!userinfoRes.ok) return null;
+    const userinfo = await userinfoRes.json().catch(() => null);
+    const email = typeof userinfo?.email === "string" ? userinfo.email.trim() : null;
+    if (email && email.includes("@") && normalizeAccountName(email)) {
+      return email;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Synchronizes email for an account if available.
+ * If current account name is empty or default 'Akun N', sets name to email.
+ */
+export async function syncAntigravityAcpAccountEmail(accountId, { timeoutMs = 4000, fetchFn = globalThis.fetch } = {}) {
+  const email = await fetchAntigravityAcpGoogleEmail(accountId, { timeoutMs, fetchFn });
+  if (!email) return null;
+  const accounts = getAccounts();
+  const account = accounts.find((a) => a.id === accountId);
+  if (!account) return null;
+
+  let shouldUpdate = false;
+  let newName = account.name;
+
+  if (account.email !== email) {
+    shouldUpdate = true;
+  }
+
+  const isDefaultName = !account.name || /^Akun\s+\d+$/i.test(account.name);
+  if (isDefaultName) {
+    const nameTaken = accounts.some((a) => a.id !== accountId && accountNameKey(a.name) === accountNameKey(email));
+    if (!nameTaken) {
+      newName = email;
+      shouldUpdate = true;
+    }
+  }
+
+  if (shouldUpdate) {
+    const updated = accounts.map((a) => (a.id === accountId ? { ...a, name: newName, email } : a));
+    writeAccounts(updated, { bump: false });
+  }
+
+  return email;
+}
+
+/**
  * Called after a verified login. Fails closed when the account vanished or the worker mapping
  * changed while the attempt ran. Clears stale runtime state so the account becomes routable.
  */
@@ -243,9 +344,18 @@ export async function completeAntigravityAcpLogin(accountId, { expectedWorker = 
   if (typeof shouldCommit === "function" && !shouldCommit()) return { ok: false, reason: "cancelled" };
   let account = getAccounts().find((a) => a.id === accountId) || null;
   if (!account) {
-    const committed = commitNewAntigravityAcpAccount(accountId);
+    let email = null;
+    try {
+      email = await fetchAntigravityAcpGoogleEmail(accountId).catch(() => null);
+    } catch {}
+    const committed = commitNewAntigravityAcpAccount(accountId, email, email);
     if (!committed.ok) return { ok: false, reason: "stale" };
     account = committed.account;
+  } else {
+    try {
+      await syncAntigravityAcpAccountEmail(accountId).catch(() => null);
+      account = getAccounts().find((a) => a.id === accountId) || account;
+    } catch {}
   }
   profileStatuses.delete(accountId);
   limitedUntil.delete(accountId);
@@ -285,6 +395,7 @@ export function listAntigravityAcpProfiles() {
   return getAccounts().map((account, index) => ({
     id: account.id,
     name: account.name,
+    email: account.email || null,
     workerId: workerIdForAccount(account.id),
     priority: index,
     enabled: account.enabled,

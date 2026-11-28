@@ -309,7 +309,7 @@ test("ACP dashboard handler renders the account list and provider page", async (
   assert.deepEqual(getAntigravityAcpProfiles(), [TWO_PROFILES[0]]);
   const html = renderProviderDetailPage(3000, "antigravity");
   assert.match(html, /primary/);
-  assert.match(html, /accounts\/rename/);
+  assert.doesNotMatch(html, /accounts\/rename/);
   assert.match(html, /zrAgyAcpLogin\('', this\)/);
   assert.doesNotMatch(html, /accounts\/add|name="name" maxlength="40" required autocomplete="off" placeholder/);
   assert.doesNotMatch(html, /name="launcher"|name="cwd"|name="env"/);

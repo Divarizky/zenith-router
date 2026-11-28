@@ -4,7 +4,7 @@ export const ACCOUNTS_SETTING = "antigravity_acp_profiles";
 export const MAX_ACCOUNT_NAME_LENGTH = 40;
 const ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/;
 const WORKER_PREFIX = "agy-worker-";
-const ALLOWED_FIELDS = ["id", "name", "enabled"];
+const ALLOWED_FIELDS = ["id", "name", "enabled", "email"];
 
 export function isValidAccountId(id) {
   return typeof id === "string" && ACCOUNT_ID_PATTERN.test(id);
@@ -50,6 +50,7 @@ export function validateAccounts(accounts) {
     if (!account || typeof account !== "object" || Array.isArray(account)) return false;
     if (Object.keys(account).some((key) => !ALLOWED_FIELDS.includes(key))) return false;
     if (!isValidAccountId(account.id) || normalizeAccountName(account.name) === null || typeof account.enabled !== "boolean") return false;
+    if (account.email !== undefined && account.email !== null && (typeof account.email !== "string" || !account.email.includes("@") || account.email.length > 120)) return false;
     const nameKey = accountNameKey(account.name);
     if (ids.has(account.id) || names.has(nameKey)) return false;
     ids.add(account.id);

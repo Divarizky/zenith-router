@@ -203,8 +203,10 @@ test("dashboard renders a per-account login control on the ACP provider and no G
   assert.match(html, /id="akun"/);
   assert.match(html, /id="batas"/);
   assert.match(html, /Set Active/);
-  assert.match(html, /Gemini Models/);
-  assert.match(html, /Claude &amp; GPT models/);
+  assert.doesNotMatch(html, /check-quota/);
+  assert.doesNotMatch(html, /Gemini Models/);
+  assert.doesNotMatch(html, /Claude &amp; GPT models/);
+  assert.match(html, /↻ Refresh Models/);
   assert.match(html, /Auto-switch on limit/);
   assert.doesNotMatch(html, /name="auto_switch"[^>]*checked/);
   assert.match(html, new RegExp(ID));

@@ -32,15 +32,22 @@ function dedupe(models) {
 }
 
 /**
- * Recursively flattens select option groups with max depth of 4.
+ * Recursively flattens select option groups with max depth of 6.
  */
 export function flattenSelectOptions(options, depth = 0) {
   const flat = [];
-  if (depth >= 4 || !Array.isArray(options)) return flat;
+  if (depth >= 6 || !Array.isArray(options)) return flat;
   for (const item of options) {
-    if (item && Array.isArray(item.options)) {
+    if (!item) continue;
+    if (Array.isArray(item.options)) {
       flat.push(...flattenSelectOptions(item.options, depth + 1));
-    } else if (item) {
+    } else if (Array.isArray(item.items)) {
+      flat.push(...flattenSelectOptions(item.items, depth + 1));
+    } else if (Array.isArray(item.models)) {
+      flat.push(...flattenSelectOptions(item.models, depth + 1));
+    } else if (Array.isArray(item.children)) {
+      flat.push(...flattenSelectOptions(item.children, depth + 1));
+    } else {
       flat.push(item);
     }
   }
@@ -76,9 +83,9 @@ export function normalizeSessionModelCatalog(
     if (configOption) {
       const flattened = flattenSelectOptions(configOption.options);
       for (const opt of flattened) {
-        const id = cleanText(opt?.value);
+        const id = cleanText(opt?.value) || cleanText(opt?.id) || cleanText(opt?.modelId);
         if (id) {
-          selectItems.push({ id, name: cleanText(opt.name) || id, rawOption: opt });
+          selectItems.push({ id, name: cleanText(opt.name) || cleanText(opt.label) || id, rawOption: opt });
         }
       }
     }
@@ -92,12 +99,13 @@ export function normalizeSessionModelCatalog(
   }
 
   const legacyItems = [];
-  const legacy = session.models?.availableModels;
+  const legacy = session.models?.availableModels || session.availableModels || (Array.isArray(session.models) ? session.models : null);
   if (Array.isArray(legacy)) {
-    for (const m of legacy) {
-      const id = cleanText(m?.modelId);
+    const flattenedLegacy = flattenSelectOptions(legacy);
+    for (const m of flattenedLegacy) {
+      const id = cleanText(m?.modelId) || cleanText(m?.id) || cleanText(m?.value);
       if (id) {
-        legacyItems.push({ id, name: cleanText(m.name) || id });
+        legacyItems.push({ id, name: cleanText(m.name) || cleanText(m.label) || id });
       }
     }
   }

@@ -9,6 +9,7 @@ import {
   listAntigravityAcpProfiles,
   removeAntigravityAcpAccount,
   renameAntigravityAcpAccount,
+  syncAntigravityAcpAccountEmail,
 } from "../../services/antigravityAcp/profiles.js";
 import { inspectAntigravityAcpAccountQuota } from "../../services/antigravityAcp/quota.js";
 import { isValidAccountId } from "../../services/antigravityAcp/accounts.js";
@@ -112,6 +113,11 @@ export async function handleAgyAccountRefreshModels(c) {
   const body = await input(c); const id = typeof body.id === "string" ? body.id : "";
   if (!isValidAccountId(id)) return c.redirect(`${BACK}?acp_notice=err_generic`);
   try {
+    const accounts = listAntigravityAcpProfiles();
+    const acct = accounts.find((a) => a.id === id);
+    if (!acct?.email || /^Akun\s+\d+$/i.test(acct?.name)) {
+      await syncAntigravityAcpAccountEmail(id).catch(() => null);
+    }
     const result = await inspectAntigravityAcpAccountQuota(id, { mode: "models", force: true });
     return c.redirect(`${BACK}?acp_notice=${result?.status === "unknown" ? "err_generic" : "models_refreshed"}`);
   } catch (err) { console.error(`[zenith] ACP model refresh failed for ${id}:`, err.message); return c.redirect(`${BACK}?acp_notice=err_generic`); }
@@ -192,25 +198,53 @@ const LOGIN_SCRIPT = String.raw`
 export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(), active, lang, notice } = {}) {
   const tr = (key) => t(`agyAcp.${key}`, {}, lang);
   const loginAttrs = `data-open="${escapeHtml(tr("open_login"))}" data-hint="${escapeHtml(tr("login_hint"))}" data-hint-code="${escapeHtml(tr("login_hint_code"))}" data-cancel="${escapeHtml(tr("cancel"))}" data-waiting="${escapeHtml(tr("login_waiting"))}" data-callback-failed="${escapeHtml(tr("callback_failed"))}" data-failed="${escapeHtml(tr("login_failed"))}" data-invalid="${escapeHtml(tr("invalid_code"))}" data-placeholder="${escapeHtml(tr("code_placeholder"))}" data-submit="${escapeHtml(tr("submit_code"))}"`;
-  const bucketRow = (account, key, label) => {
-    const windows = (account.quota?.windows || []).filter((w) => w.groupKey === key);
-    const reset = account.buckets?.[key];
-    return `<div><strong>${escapeHtml(label)}</strong> ${windows.map((w) => `${escapeHtml(w.bucket)} <progress max="100" value="${Math.max(0, Math.min(100, w.remainingPercent))}"></progress> ${Math.round(w.remainingPercent)}%`).join(" · ") || "—"}${reset ? ` <b>LIMITED s/d ${escapeHtml(new Date(reset).toISOString())}</b>` : ""}</div>`;
-  };
+
   const rows = accounts.map((account) => {
     const status = STATUS_KEYS[account.status] ? account.status : "unavailable";
-    return `<article class="acp-worker-row" style="display:grid;gap:10px;padding:14px;border-bottom:1px solid var(--border);">
-      <header style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><strong>${escapeHtml(account.name)}</strong> <span>${escapeHtml(tr(STATUS_KEYS[status]))} · ${escapeHtml(account.quota?.planType || "—")} · ${account.modelCount || 0} models · ${account.catalogSyncedAt ? escapeHtml(new Date(account.catalogSyncedAt).toISOString()) : "PENDING"}</span>
-      ${account.active ? `<b>[${escapeHtml(tr("active")).toUpperCase()}]</b>` : `<form action="${BACK}/accounts/activate" method="POST"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button class="btn-nb">${escapeHtml(tr("set_active"))}</button></form>`}
-      <form action="${BACK}/accounts/check-quota" method="POST"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button class="btn-nb">[↻ ${escapeHtml(tr("check_quota"))}]</button></form>
-      <form action="${BACK}/accounts/refresh-models" method="POST"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button class="btn-nb">[↻ ${escapeHtml(tr("refresh_models"))}]</button></form></header>
-      ${bucketRow(account, "gemini", tr("bucket_gemini"))}${bucketRow(account, "claude_gpt", tr("bucket_claude_gpt"))}
-      <div style="display:flex;gap:8px;flex-wrap:wrap"><form action="${BACK}/accounts/rename" method="POST"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><input name="name" value="${escapeHtml(account.name)}" maxlength="40" required><button class="btn-nb">${escapeHtml(tr("rename"))}</button></form>
-      <button class="btn-nb" ${loginAttrs} onclick="zrAgyAcpLogin('${escapeHtml(account.id)}', this)">${escapeHtml(tr("login"))}</button>
-      <form action="${BACK}/accounts/remove" method="POST" data-confirm="${escapeHtml(tr("remove_confirm"))}"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button class="btn-nb">${escapeHtml(tr("remove"))}</button></form></div></article>`;
-  }).join("") || `<p class="hint">${escapeHtml(tr("empty"))}</p>`;
+    const statusLabel = tr(STATUS_KEYS[status]);
+    const statusBadgeClass = status === "ready" ? "pill-success" : status === "limited" ? "pill-danger" : "pill-muted";
+
+    const emailDisplay = escapeHtml(account.email || account.name);
+    const metaParts = [
+      account.quota?.planType || "Antigravity ACP",
+      `${account.modelCount || 0} models`,
+      account.catalogSyncedAt ? new Date(account.catalogSyncedAt).toISOString().slice(0, 19).replace("T", " ") + " UTC" : "PENDING",
+    ];
+
+    const activeControl = account.active
+      ? `<span class="badge-tag" style="background: #6ee7b7; color: #000; font-weight: 800; font-size: 11px; padding: 3px 8px;">[${escapeHtml(tr("active")).toUpperCase()}]</span>`
+      : `<form action="${BACK}/accounts/activate" method="POST" style="margin: 0; display: inline-flex;"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button type="submit" class="btn-nb" style="padding: 4px 10px; font-size: 11px;">${escapeHtml(tr("set_active"))}</button></form>`;
+
+    const refreshBtn = `<form action="${BACK}/accounts/refresh-models" method="POST" style="margin: 0; display: inline-flex;"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button type="submit" class="btn-nb" style="padding: 4px 10px; font-size: 11px;">↻ ${escapeHtml(tr("refresh_models"))}</button></form>`;
+
+    return `<article class="acp-worker-row" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border);">
+      <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px;">
+        <strong style="font-size: 13.5px; font-weight: 800; letter-spacing: -0.01em;">${emailDisplay}</strong>
+        <span class="pill ${statusBadgeClass}" style="font-size: 10px; font-weight: 800; text-transform: uppercase; padding: 2px 7px;">${escapeHtml(statusLabel)}</span>
+        <span style="font-size: 11px; color: var(--text-muted); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;">${escapeHtml(metaParts.join(" · "))}</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap;">
+        ${activeControl}
+        ${refreshBtn}
+        <button type="button" class="btn-nb" style="padding: 4px 10px; font-size: 11px; align-items: center;" ${loginAttrs} onclick="zrAgyAcpLogin('${escapeHtml(account.id)}', this)">${escapeHtml(tr("login"))}</button>
+        <form action="${BACK}/accounts/remove" method="POST" data-confirm="${escapeHtml(tr("remove_confirm"))}" style="margin: 0; display: inline-flex;">
+          <input type="hidden" name="id" value="${escapeHtml(account.id)}">
+          <button type="submit" class="btn-nb btn-nb-danger" style="padding: 4px 10px; font-size: 11px; align-items: center;">${escapeHtml(tr("remove"))}</button>
+        </form>
+      </div>
+    </article>`;
+  }).join("") || `<p class="hint" style="padding: 14px 18px;">${escapeHtml(tr("empty"))}</p>`;
+
   const noticeKey = NOTICE_CODES.has(notice) ? notice : null;
-  return `<div class="card channel-strips-card" id="akun"><div class="block-header-strip"><div class="block-header-title">AUTH CHANNELS (${accounts.length})</div><div class="block-header-sub">STICKY ACTIVE</div></div>${noticeKey ? `<p class="hint">${escapeHtml(tr(noticeKey))}</p>` : ""}${rows}<div id="agy-acp-login" hidden></div><button type="button" class="btn-nb" ${loginAttrs} onclick="zrAgyAcpLogin('', this)">${escapeHtml(tr("add_via_agy"))}</button></div>${LOGIN_SCRIPT}`;
+  return `<div class="card channel-strips-card" id="akun">
+    <div class="block-header-strip">
+      <div class="block-header-title">AUTH CHANNELS (${accounts.length})</div>
+      <div class="block-header-sub">STICKY ACTIVE</div>
+    </div>
+    ${noticeKey ? `<p class="hint" style="padding: 10px 18px 0;">${escapeHtml(tr(noticeKey))}</p>` : ""}
+    ${rows}
+    <div id="agy-acp-login" hidden style="padding: 14px 18px;"></div>
+  </div>${LOGIN_SCRIPT}`;
 }
 
 export function renderAgyAcpControls({ enabled = false, autoSwitch = false, lastSwitch = null, accounts = listAntigravityAcpProfiles(), lang } = {}) {

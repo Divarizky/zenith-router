@@ -357,10 +357,10 @@ test("getAvailableModels publishes unified models without deprecated suffix alia
   recordAntigravityAcpAccountCatalog(accId, session);
 
   const models = getAvailableModels({ all: true });
-  const acpModels = models.filter((m) => m.owned_by === "antigravity-acp");
+  const acpModels = models.filter((m) => m.owned_by === "antigravity" || m.owned_by === "antigravity-acp");
 
   assert.equal(acpModels.length, 1);
-  assert.equal(acpModels[0].id, "agy-acp/gemini-4-hydrogen");
+  assert.equal(acpModels[0].id, "agy/gemini-4-hydrogen");
   assert.deepEqual(acpModels[0].thinking_levels, ["low", "medium", "high"]);
   assert.equal(acpModels[0].default_thinking_level, "medium");
   assert.equal(acpModels[0].quota_bucket, "gemini");

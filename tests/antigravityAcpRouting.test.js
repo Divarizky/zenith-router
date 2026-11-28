@@ -253,3 +253,35 @@ test("d. post-prompt strict anti-replay never calls newSession or prompt on a se
   assert.equal(cNewSessionCalls, 0);
   assert.equal(cPromptCalls, 0);
 });
+
+test("e. prefix agy/ and antigravity/ resolve and execute through provider antigravity", async (t) => {
+  const { rootDir } = await setupEnv(t);
+  await setAntigravityAcpProfiles([
+    { id: ID_A, name: "acc-a", enabled: true },
+  ]);
+  await markLoggedIn(rootDir, ID_A);
+  recordAntigravityAcpAccountCatalog(ID_A, makeSession(["gemini-2.5-flash"]));
+
+  const prefixes = ["agy", "antigravity", "antigravity-acp", "agy-acp"];
+  for (const prefix of prefixes) {
+    const res = await executeAntigravityAcp({
+      body: { model: `${prefix}/gemini-2.5-flash`, messages: [{ role: "user", content: "hi" }] },
+      createClient: async () => ({
+        cwd: "/tmp",
+        initialize: async () => ({ protocolVersion: 1 }),
+        newSession: async () => makeSession(["gemini-2.5-flash"]),
+        setConfigOption: async () => ({ configOptions: [{ id: "model-opt", currentValue: "gemini-2.5-flash" }] }),
+        onUpdate: (cb) => {
+          cb({ sessionId: "sess-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "halo" } } });
+          return () => {};
+        },
+        prompt: async () => ({ stopReason: "end_turn" }),
+        cancel: async () => {},
+        close: async () => {},
+      }),
+    });
+    assert.equal(res.status, 200, `Prefix ${prefix} must succeed`);
+    const json = await res.json();
+    assert.equal(json.choices[0].message.content, "halo");
+  }
+});

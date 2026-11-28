@@ -105,9 +105,9 @@ export function isAntigravityAcpBindingCurrent(binding) {
   return account?.enabled === true && workerIdForAccount(account.id) === binding.workerId;
 }
 
-/** ACP stays opt-in even when accounts have been provisioned. */
+/** ACP is always active as a first-class OAuth provider when enabled accounts exist. */
 export function isAntigravityAcpEnabled() {
-  return getSetting(ENABLED_SETTING, "false") === "true";
+  return getAccounts().some((account) => account.enabled);
 }
 
 export function setAntigravityAcpEnabled(enabled) {

@@ -55,7 +55,7 @@ test("rendered ACP login script starts a new account when clicked", async () => 
   });
   window.zrAgyAcpLogin("", { dataset: { placeholder: "code", submit: "submit" } });
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(calls, [{ url: "/dashboard/providers/antigravity-acp/login/start", body: {} }]);
+  assert.deepEqual(calls, [{ url: "/dashboard/providers/antigravity/login/start", body: {} }]);
   assert.equal(box.hidden, false);
   assert.equal(popup.location, "https://accounts.google.com/o/oauth2/auth?state=test");
   // DOM is built with textContent/properties, never innerHTML with server data.
@@ -296,18 +296,18 @@ test("ACP account and policy handlers validate ids, require acknowledgement, and
   assert.match(redirects.at(-1), /err_rate/);
 });
 
-test("ACP dashboard handler only toggles enablement and renders the account list", async () => {
+test("ACP dashboard handler renders the account list and provider page", async () => {
   await reset([TWO_PROFILES[0]]);
   let redirectTarget = "";
   const context = {
-    req: { parseBody: async () => ({ enabled: "false", launcher: "/tmp/evil", cwd: "/tmp/evil" }) },
+    req: { parseBody: async () => ({ enabled: "true", launcher: "/tmp/evil", cwd: "/tmp/evil" }) },
     redirect(url) { redirectTarget = url; return url; },
   };
   await handleSaveAntigravityAcp(context);
   assert.match(redirectTarget, /notice=acp_saved/);
-  assert.equal(isAntigravityAcpEnabled(), false);
+  assert.equal(isAntigravityAcpEnabled(), true);
   assert.deepEqual(getAntigravityAcpProfiles(), [TWO_PROFILES[0]]);
-  const html = renderProviderDetailPage(3000, "antigravity-acp");
+  const html = renderProviderDetailPage(3000, "antigravity");
   assert.match(html, /primary/);
   assert.match(html, /accounts\/rename/);
   assert.match(html, /zrAgyAcpLogin\('', this\)/);
@@ -315,22 +315,27 @@ test("ACP dashboard handler only toggles enablement and renders the account list
   assert.doesNotMatch(html, /name="launcher"|name="cwd"|name="env"/);
 });
 
-test("ACP is off by default and its model cannot be resolved", () => {
+test("Antigravity resolves model and provider with agy/ prefix and legacy aliases", () => {
   initDb(":memory:");
-  const provider = getProvider("antigravity-acp");
-  assert.equal(isAntigravityAcpEnabled(), false);
-  assert.equal(setAntigravityAcpEnabled(true), false);
+  const provider = getProvider("antigravity");
+  assert.equal(provider.id, "antigravity");
+  assert.equal(provider.category, "oauth");
+  assert.equal(getProvider("antigravity-acp")?.id, "antigravity");
+  assert.equal(getProvider("agy")?.id, "antigravity");
+  assert.equal(getProvider("agy-acp")?.id, "antigravity");
   assert.deepEqual(getProviderModels(provider), []);
-  assert.equal(resolveModel("agy-acp/gemini-3.8-flash"), null);
-  assert.equal(getAvailableModels().some(({ id }) => id === "agy-acp/gemini-3.8-flash"), false);
+  assert.equal(resolveModel("agy/gemini-3.8-flash")?.provider.id, "antigravity");
+  assert.equal(resolveModel("antigravity/gemini-3.8-flash")?.provider.id, "antigravity");
+  assert.equal(resolveModel("antigravity-acp/gemini-3.8-flash")?.provider.id, "antigravity");
+  assert.equal(resolveModel("agy-acp/gemini-3.8-flash")?.provider.id, "antigravity");
 });
 
 test("two configured ACP profiles have separate safe statuses", async () => {
   await reset(TWO_PROFILES);
   assert.equal(isAntigravityAcpEnabled(), true);
   assert.equal(getAntigravityAcpProfiles().length, 2);
-  assert.equal(getProviderModels(getProvider("antigravity-acp")).length, 0); // no model is listed before discovery
-  assert.equal(resolveModel("antigravity-acp/gemini-3.8-flash")?.provider.id, "antigravity-acp");
+  assert.equal(getProviderModels(getProvider("antigravity")).length, 0); // no model is listed before discovery
+  assert.equal(resolveModel("antigravity-acp/gemini-3.8-flash")?.provider.id, "antigravity");
   assert.equal(setAntigravityAcpProfileStatus(ID1, "ready"), true);
   assert.equal(setAntigravityAcpProfileStatus(ID2, "needs_login"), true);
   assert.deepEqual(listAntigravityAcpProfiles().map(({ status }) => status), ["ready", "needs_login"]);
@@ -886,20 +891,20 @@ test("catalog is merged into models, ignores logged-out accounts, and is invalid
   assert.deepEqual(listAntigravityAcpModels().map((m) => m.id), ["shared", "m2"]);
 });
 
-test("ACP stays in the oauth dashboard group without becoming OAuth or leaving noAuth/free", async () => {
+test("Antigravity is in the oauth dashboard group as first-class OAuth", async () => {
   const { getProvider } = await import("../src/providers/index.js");
-  const p = getProvider("antigravity-acp");
-  assert.equal(p.noAuth, true);
-  assert.equal(p.category, "free");
+  const p = getProvider("antigravity");
+  assert.equal(p.noAuth, undefined);
+  assert.equal(p.category, "oauth");
   await reset();
   const { renderProvidersPage } = await import("../src/ui/pages/providers.js");
   const html = renderProvidersPage(20120, {});
   const oauthAt = html.indexOf("OAuth Providers");
   const freeAt = html.indexOf("Free Tier Providers");
-  const acpAt = html.indexOf("antigravity-acp");
+  const acpAt = html.indexOf("/dashboard/providers/antigravity");
   assert.ok(oauthAt >= 0 && acpAt > oauthAt && (freeAt < 0 || acpAt < freeAt || freeAt < oauthAt));
   const { getOAuthFlow } = await import("../src/services/oauth/providers.js");
-  assert.equal(getOAuthFlow("antigravity-acp"), null);
+  assert.equal(getOAuthFlow("antigravity"), null);
 });
 
 test("catalog: empty model select is authoritative and clears stale catalog", async () => {

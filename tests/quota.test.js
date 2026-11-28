@@ -134,7 +134,7 @@ test("quota service - getAllQuotaStatus includes virtual connection for ACP acco
   const acpEntry = allStatus.find((item) => item.id === `acp-${testId}`);
   assert.ok(acpEntry, "ACP account must be present in getAllQuotaStatus");
   assert.strictEqual(acpEntry.name, "ACP User");
-  assert.strictEqual(acpEntry.provider, "antigravity-acp");
+  assert.strictEqual(acpEntry.provider, "antigravity");
   assert.strictEqual(acpEntry.auth_type, "oauth");
   assert.strictEqual(acpEntry.is_active, 1);
   assert.ok(acpEntry.quota);

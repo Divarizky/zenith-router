@@ -234,7 +234,7 @@ export function getAllQuotaStatus() {
       list.push({
         id: `acp-${account.id}`,
         name: account.name,
-        provider: "antigravity-acp",
+        provider: "antigravity",
         auth_type: "oauth",
         is_active: account.enabled ? 1 : 0,
         priority: account.priority ?? 0,

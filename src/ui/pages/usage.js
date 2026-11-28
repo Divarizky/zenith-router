@@ -19,7 +19,7 @@ export function renderUsagePage(port = 20120, query = {}, lang = DEFAULT_LANGUAG
   // Hide accounts whose provider exposes no quota data. Fetcher-backed accounts stay
   // until they have been synced (so Sync is reachable) or when they report an error.
   const quotas = getAllQuotaStatus().filter((s) => {
-    if (s.provider === "antigravity-acp") return true;
+    if (s.provider === "antigravity" || s.provider === "antigravity-acp") return true;
     const q = s.quota;
     if (q && (q.error || quotaRows(q).length > 0)) return true;
     return hasQuotaFetcher(s.provider) && !q?.updated_at;

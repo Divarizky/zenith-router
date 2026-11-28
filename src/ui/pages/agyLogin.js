@@ -17,7 +17,7 @@ import { isAntigravityAcpEnabled, setAntigravityAcpEnabled } from "../../service
 import { escapeHtml } from "../html.js";
 import { t } from "../i18n/index.js";
 
-const BACK = "/dashboard/providers/antigravity-acp";
+const BACK = "/dashboard/providers/antigravity";
 const STATUS_KEYS = { ready: "status_ready", needs_login: "status_needs_login", limited: "status_limited", unavailable: "status_unavailable" };
 
 function statusFor(code) {
@@ -118,11 +118,11 @@ export async function handleAgyAccountRefreshModels(c) {
 }
 export async function handleAgyAcpPolicy(c) {
   const body = await input(c);
-  const enabled = body.enabled === "true" || body.enabled === "on";
   const autoSwitch = body.auto_switch === "true" || body.auto_switch === "on";
   if (body.active_id && !setActiveAntigravityAcpAccount(String(body.active_id))) return c.redirect(`${BACK}?acp_notice=err_generic`);
   if (autoSwitch && !(body.tos_ack === "true" || body.tos_ack === "on")) return c.redirect(`${BACK}?acp_notice=err_tos_ack`);
-  if (!setAntigravityAcpEnabled(enabled) || !setAutoSwitch(autoSwitch, { acknowledged: autoSwitch && (body.tos_ack === "true" || body.tos_ack === "on") })) return c.redirect(`${BACK}?acp_notice=err_generic`);
+  if (body.enabled !== undefined && !setAntigravityAcpEnabled(body.enabled === "true" || body.enabled === "on")) return c.redirect(`${BACK}?acp_notice=err_generic`);
+  if (!setAutoSwitch(autoSwitch, { acknowledged: autoSwitch && (body.tos_ack === "true" || body.tos_ack === "on") })) return c.redirect(`${BACK}?acp_notice=err_generic`);
   return c.redirect(`${BACK}?acp_notice=policy_saved`);
 }
 
@@ -142,7 +142,7 @@ const LOGIN_SCRIPT = String.raw`
     var t = btn.dataset;
     window.zrAgyAcpCancel();
     popup = window.open('about:blank', '_blank');
-    post('/dashboard/providers/antigravity-acp/login/start', id ? { accountId: id } : {}).then(function (r) {
+    post('/dashboard/providers/antigravity/login/start', id ? { accountId: id } : {}).then(function (r) {
       if (r.error || !r.attemptId) { if (popup) popup.close(); popup = null; return alert(t.failed); }
       attemptId = r.attemptId;
       if (popup) popup.location = r.authorizationUrl;
@@ -159,7 +159,7 @@ const LOGIN_SCRIPT = String.raw`
       var myAttempt = attemptId;
       var poll = setInterval(function () {
         if (attemptId !== myAttempt) return clearInterval(poll);
-        post('/dashboard/providers/antigravity-acp/login/status', { attemptId: myAttempt }).then(function (j) {
+        post('/dashboard/providers/antigravity/login/status', { attemptId: myAttempt }).then(function (j) {
           if (attemptId !== myAttempt) return;
           if (j.status === 'ready') { clearInterval(poll); attemptId = null; location.assign(location.pathname + '?acp_notice=added'); }
           else if (j.error || j.status === 'failed' || j.status === 'cancelled') { clearInterval(poll); msg(t.failed); }
@@ -170,7 +170,7 @@ const LOGIN_SCRIPT = String.raw`
         var code = input.value.trim();
         if (!code) return;
         submit.disabled = true;
-        post('/dashboard/providers/antigravity-acp/login/submit', { attemptId: attemptId, code: code }).then(function (j) {
+        post('/dashboard/providers/antigravity/login/submit', { attemptId: attemptId, code: code }).then(function (j) {
           if (j.status === 'ready') { clearInterval(poll); attemptId = null; return location.assign(location.pathname + '?acp_notice=' + (j.added ? 'added' : 'relogin')); }
           msg(j.error === 'invalid_authorization_code' ? t.invalid : j.error === 'login_callback_failed' ? t.callbackFailed : t.failed);
           submit.disabled = false;
@@ -179,7 +179,7 @@ const LOGIN_SCRIPT = String.raw`
     }).catch(function () { if (popup) popup.close(); popup = null; alert(t.failed); });
   };
   window.zrAgyAcpCancel = function () {
-    if (attemptId) post('/dashboard/providers/antigravity-acp/login/cancel', { attemptId: attemptId }).catch(function () {});
+    if (attemptId) post('/dashboard/providers/antigravity/login/cancel', { attemptId: attemptId }).catch(function () {});
     attemptId = null;
     if (popup && !popup.closed) popup.close();
     popup = null;
@@ -225,7 +225,7 @@ export function renderAgyAcpControls({ enabled = false, autoSwitch = false, last
     <div class="block-header-strip">
       <div class="block-header-title">
         <span>KEBIJAKAN STICKY ACTIVE &amp; ANTI-TOS</span>
-        <span class="badge-tag">${enabled ? "ENABLED" : "DISABLED"}</span>
+        <span class="badge-tag">STICKY ACTIVE</span>
         ${autoSwitch ? '<span class="badge-tag" style="background:#facc15;color:#000;">AUTO-SWITCH</span>' : ""}
       </div>
       <div class="block-header-sub">ROUTING POLICY</div>
@@ -242,11 +242,6 @@ export function renderAgyAcpControls({ enabled = false, autoSwitch = false, last
         </div>
 
         <div style="display: grid; gap: 10px;">
-          <label style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; text-align: left;">
-            <input type="checkbox" name="enabled" value="true" class="nb-check" ${enabled ? "checked" : ""} />
-            <span style="font-size: 13px; font-weight: 600; color: var(--pd-text, #f4f4f6);">${escapeHtml(tr("enable"))}</span>
-          </label>
-
           <label style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer; user-select: none; text-align: left;">
             <input type="checkbox" name="auto_switch" value="true" class="nb-check" ${autoSwitch ? "checked" : ""} />
             <span style="font-size: 13px; font-weight: 600; color: var(--pd-text, #f4f4f6);">${escapeHtml(tr("auto_switch"))}</span>

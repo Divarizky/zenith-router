@@ -17,7 +17,7 @@ export async function handleChat(c) {
     missingFieldMessage: "Missing or invalid 'model' or 'messages' parameter",
     beforeRoute: (body, c) => {
       const model = String(body.model || "");
-      if (!/^(?:antigravity-acp|agy-acp)\//i.test(model)) return null;
+      if (!/^(?:antigravity|agy|antigravity-acp|agy-acp)\//i.test(model)) return null;
       return executeAntigravityAcp({ body, signal: c.req.raw.signal });
     },
     envelope: openAIEnvelope,

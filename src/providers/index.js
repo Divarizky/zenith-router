@@ -20,8 +20,8 @@ import xkiro from "./registry/xkiro.js";
 import { listCustomModels, listImportedModels, listSyncedModels, isModelDisabled, listRetiredModels } from "../services/modelOverrides.js";
 import { resolveCapabilities } from "./capabilities.js";
 import { codexThinkingLevelsFor } from "./codexTiers.js";
-import { isAntigravityAcpEnabled, listAntigravityAcpModels } from "../services/antigravityAcp/profiles.js";
-import antigravityAcp from "./registry/antigravity-acp.js";
+import { getAntigravityAcpProfiles, listAntigravityAcpModels } from "../services/antigravityAcp/profiles.js";
+import antigravity from "./registry/antigravity.js";
 
 /**
  * Capability fields published per model on /v1/models, same shape as the upstream reference:
@@ -76,7 +76,7 @@ function thinkingLevelFields(providerId, model = null) {
     const levels = codexThinkingLevelsFor(model?.id);
     return levels ? { thinking_levels: levels } : {};
   }
-  if (providerId === "antigravity-acp") {
+  if (providerId === "antigravity" || providerId === "antigravity-acp") {
     return model?.thinkingLevels?.length ? { thinking_levels: [...model.thinkingLevels] } : {};
   }
   return {};
@@ -103,7 +103,7 @@ const REGISTRY = [
   commandcode,
   ovhcloud,
   xkiro,
-  antigravityAcp,
+  antigravity,
 ];
 
 const providerMap = new Map();
@@ -204,13 +204,12 @@ export function getAllProviders() {
  * API nor the pattern table knows the model.
  */
 export function getProviderModels(p) {
-  if (p.id === "antigravity-acp" && !isAntigravityAcpEnabled()) return [];
   const withCaps = (m, storedCaps = null) => {
     const capabilities = resolveCapabilities(m.id, storedCaps);
     return capabilities ? { ...m, capabilities } : m;
   };
 
-  if (p.id === "antigravity-acp") {
+  if (p.id === "antigravity" || p.id === "antigravity-acp" || p.accountSource === "acp") {
     return listAntigravityAcpModels().map((m) =>
       withCaps(
         {
@@ -259,7 +258,6 @@ export function resolveModel(modelStr) {
 
   const checkDisabled = (provider, targetModel) => {
     if (!provider) return null;
-    if (provider.id === "antigravity-acp" && !isAntigravityAcpEnabled()) return null;
     return !isModelDisabled(provider.id, targetModel) ? { provider, targetModel, rawModel: modelStr } : null;
   };
 
@@ -364,6 +362,15 @@ export function getAvailableModels({ all = false } = {}) {
         const aliases = Array.isArray(provider.alias) ? provider.alias : [provider.alias || provider.id];
         for (const a of aliases) activeProviders.add(String(a).toLowerCase());
       }
+      try {
+        const acpAccounts = getAntigravityAcpProfiles();
+        if (acpAccounts && acpAccounts.some((a) => a.enabled)) {
+          activeProviders.add("antigravity");
+          activeProviders.add("antigravity-acp");
+          activeProviders.add("agy");
+          activeProviders.add("agy-acp");
+        }
+      } catch {}
     } catch {
       activeProviders = null; // DB not ready -> fail open to full list
     }
@@ -394,7 +401,7 @@ export function getAvailableModels({ all = false } = {}) {
       };
       Object.assign(entry, modelCapabilityFields(m.id, m.capabilities, p.supportsTools === true ? true : undefined));
       publishThinkingLevels(entry, thinkingLevelFields(p.id, m));
-      if (p.id === "antigravity-acp") {
+      if (p.id === "antigravity" || p.id === "antigravity-acp" || p.accountSource === "acp") {
         if (m.defaultLevel) entry.default_thinking_level = m.defaultLevel;
         if (m.bucket) entry.quota_bucket = m.bucket;
       }

@@ -117,8 +117,6 @@ export function renderLayout({ title = "Zenith Router", activeTab = "overview", 
     .nav-link.active { color: #09090b; background: #ccff00; border-color: #09090b; box-shadow: 0 0 0 2px rgba(204,255,0,.22), 0 0 18px rgba(204,255,0,.48), 3px 3px 0 var(--shadow-ink); }
     .pill-success { color: #09090b; }
     [data-theme="dark"] .pill-success { color: #09090b; }
-    .btn-lime { background: #ccff00; color: #09090b; border-color: #09090b; }
-    .btn-lime:hover { background: #bbf400; color: #09090b; }
     .num { font-variant-numeric: tabular-nums; }
 
     /* ===== App Shell & Sidebar Vertikal Neo-Brutalist ===== */
@@ -864,6 +862,26 @@ export function renderLayout({ title = "Zenith Router", activeTab = "overview", 
     /* Tombol utama: electric blue dengan teks putih agar kontras tinggi */
     .btn-primary { background: var(--accent); color: #ffffff; border-color: var(--line); }
     .btn-primary:hover { background: var(--accent-hover); color: #ffffff; }
+    .btn-lime, .btn.btn-lime {
+      background: var(--accent-lime, #ccff00);
+      color: #09090b;
+      border-color: #09090b;
+    }
+    .btn-lime:hover, .btn.btn-lime:hover {
+      background: var(--accent-lime-hover, #bbf400);
+      color: #09090b;
+    }
+    [data-theme="dark"] .btn-lime,
+    [data-theme="dark"] .btn.btn-lime {
+      background: var(--accent-lime, #ccff00);
+      color: #09090b;
+      border-color: #09090b;
+    }
+    [data-theme="dark"] .btn-lime:hover,
+    [data-theme="dark"] .btn.btn-lime:hover {
+      background: var(--accent-lime-hover, #bbf400);
+      color: #09090b;
+    }
     /* Tombol aksen pink untuk highlight */
     .btn-pink { background: var(--accent-pink); color: var(--text); border-color: var(--line); }
     .btn-pink:hover { background: var(--accent-pink-hover); }

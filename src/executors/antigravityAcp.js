@@ -20,7 +20,6 @@ import {
   snapshotAntigravityAcpActiveCandidate,
   isAntigravityAcpBindingCurrent,
   setAntigravityAcpProfileStatus,
-  isAntigravityAcpEnabled,
   acquireAntigravityAcpAccountUse,
   markAntigravityAcpAccountLimited,
 } from "../services/antigravityAcp/profiles.js";
@@ -228,7 +227,6 @@ function errorStatus(error, stage) {
  * possible before session/prompt for a local preflight failure or coded -32000.
  */
 export async function executeAntigravityAcp({ body, signal, createClient = transportFactory || createTrustedClient }) {
-  if (!isAntigravityAcpEnabled()) return openAiError("Antigravity ACP is disabled", "configuration_error", "acp_disabled", 503);
   if (!createClient) return openAiError("No trusted Antigravity ACP worker adapter is configured", "configuration_error", "acp_unavailable", 503);
 
   if (body?.reasoning_effort !== undefined) {
@@ -254,7 +252,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
 
   const promptText = requestText(body);
   if (!promptText) return openAiError("ACP accepts only model plus plain-text messages; tools and generation options are unsupported", "invalid_request_error", "acp_unsupported_request", 400);
-  const requestedModel = String(body.model || "").replace(/^(?:antigravity-acp|agy-acp)\//i, "");
+  const requestedModel = String(body.model || "").replace(/^(?:antigravity|agy|antigravity-acp|agy-acp)\//i, "");
   if (!requestedModel) return openAiError("ACP requires a model", "invalid_request_error", "model_not_found", 404);
 
   const requestedEffort = (body?.reasoning_effort !== undefined ? normalizeEffort(body.reasoning_effort) : null)
@@ -287,8 +285,8 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     let client;
     let releaseSlot = null;
     try {
-      const provider = getProvider("antigravity-acp");
-      releaseSlot = await acquireAntigravityAcpAccountSlot(profile.id, { cap: resolveProviderConcurrency("antigravity-acp") ?? provider?.concurrency ?? 1, timeoutMs: provider?.queueTimeoutMs || 120000, signal });
+      const provider = getProvider("antigravity") || getProvider("antigravity-acp");
+      releaseSlot = await acquireAntigravityAcpAccountSlot(profile.id, { cap: resolveProviderConcurrency("antigravity") ?? resolveProviderConcurrency("antigravity-acp") ?? provider?.concurrency ?? 1, timeoutMs: provider?.queueTimeoutMs || 120000, signal });
     } catch (error) {
       if (error?.code === "ABORT_ERR") return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       return openAiError("Antigravity ACP account concurrency limit reached", "rate_limit_error", "acp_concurrency_limit", 429, {}, { "Retry-After": "120" });
@@ -519,5 +517,6 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
 }
 
 const executor = { execute: executeAntigravityAcp };
+registerExecutor("antigravity", executor);
 registerExecutor("antigravity-acp", executor);
 export default executor;

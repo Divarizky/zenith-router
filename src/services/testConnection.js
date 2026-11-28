@@ -39,7 +39,7 @@ export async function testConnection(providerId, options = {}) {
   }
 
   try {
-    if (providerId === "antigravity-acp") {
+    if (providerId === "antigravity" || providerId === "antigravity-acp") {
       const active = resolveActiveAccount();
       if (!active) return { ok: false, error: "Belum ada akun ACP aktif." };
       const health = await syncAntigravityAcpProfileHealth(active.id);

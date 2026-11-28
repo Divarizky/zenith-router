@@ -195,9 +195,9 @@ test("login works for a third account and rejects unknown or malformed account i
 test("dashboard renders a per-account login control on the ACP provider and no Google OAuth login", async () => {
   reset();
   assert.equal(setAntigravityAcpEnabled(true), true);
-  const html = renderProviderDetailPage(20120, "antigravity-acp");
+  const html = renderProviderDetailPage(20120, "antigravity");
   assert.match(html, /agy-acp-login/);
-  assert.match(html, /antigravity-acp\/login\/start/);
+  assert.match(html, /antigravity\/login\/start/);
   assert.match(html, /zrAgyAcpLogin/);
   assert.match(html, /CATEGORY: OAUTH/);
   assert.match(html, /id="akun"/);
@@ -210,7 +210,7 @@ test("dashboard renders a per-account login control on the ACP provider and no G
   assert.match(html, new RegExp(ID));
   assert.doesNotMatch(html, /Login dengan Google/);
   assert.doesNotMatch(html, /zrAgyLoginStart/);
-  assert.equal(renderProviderDetailPage(20120, "antigravity"), null);
+  assert.ok(renderProviderDetailPage(20120, "antigravity-acp"));
 });
 
 test("login endpoints inherit dashboard auth and CSRF protection", async () => {

@@ -208,6 +208,7 @@ app.post("/dashboard/providers/accounts/move", handleMoveAccount);
 app.post("/dashboard/providers/accounts/set-proxy", handleSetAccountProxy);
 app.post("/dashboard/providers/proxy-rotation", handleSetProxyRotation);
 app.post("/dashboard/providers/concurrency", handleSetProviderConcurrency);
+app.post("/dashboard/providers/antigravity", handleSaveAntigravityAcp);
 app.post("/dashboard/providers/antigravity-acp", handleSaveAntigravityAcp);
 app.post("/dashboard/providers/test-connection", handleTestConnection);
 app.post("/dashboard/providers/accounts/import-local", handleImportLocalLogin);
@@ -219,6 +220,19 @@ app.post("/dashboard/oauth/start", handleOAuthStart);
 app.post("/dashboard/oauth/poll", handleOAuthPoll);
 app.post("/dashboard/oauth/manual", handleOAuthManual);
 app.post("/dashboard/oauth/cancel", handleOAuthCancel);
+
+// Antigravity routes (with backward-compatible antigravity-acp aliases)
+app.post("/dashboard/providers/antigravity/accounts/rename", handleAgyAccountRename);
+app.post("/dashboard/providers/antigravity/accounts/remove", handleAgyAccountRemove);
+app.post("/dashboard/providers/antigravity/accounts/check-quota", handleAgyAccountCheckQuota);
+app.post("/dashboard/providers/antigravity/accounts/activate", handleAgyAccountActivate);
+app.post("/dashboard/providers/antigravity/accounts/refresh-models", handleAgyAccountRefreshModels);
+app.post("/dashboard/providers/antigravity/policy", handleAgyAcpPolicy);
+app.post("/dashboard/providers/antigravity/login/start", handleAgyLoginStart);
+app.post("/dashboard/providers/antigravity/login/submit", handleAgyLoginSubmit);
+app.post("/dashboard/providers/antigravity/login/status", handleAgyLoginStatus);
+app.post("/dashboard/providers/antigravity/login/cancel", handleAgyLoginCancel);
+
 app.post("/dashboard/providers/antigravity-acp/accounts/rename", handleAgyAccountRename);
 app.post("/dashboard/providers/antigravity-acp/accounts/remove", handleAgyAccountRemove);
 app.post("/dashboard/providers/antigravity-acp/accounts/check-quota", handleAgyAccountCheckQuota);
@@ -238,6 +252,7 @@ app.post("/dashboard/providers/models/import", handleImportModels);
 app.post("/dashboard/providers/models/import/clear", handleClearImported);
 app.post("/dashboard/providers/models/import/delete", handleDeleteImported);
 app.post("/dashboard/providers/models/sync", handleSyncFreeModels);
+app.get("/dashboard/providers/antigravity-acp", (c) => c.redirect("/dashboard/providers/antigravity"));
 app.get("/dashboard/providers/:id", async (c) => {
   const provider = getProvider(c.req.param("id"));
   const html = renderProviderDetailPage(PORT, c.req.param("id"), c.req.query(), resolveLanguage(c));

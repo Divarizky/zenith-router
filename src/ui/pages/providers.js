@@ -65,11 +65,6 @@ const SECTIONS = [
   { category: "apikey", title: "API Key Providers", hint: "Butuh API key dari vendor." },
 ];
 
-/** Dashboard group only: ACP is a login-based provider, but its registry category/noAuth stay untouched (routing and managed combos read those). */
-function displayCategory(p) {
-  return p.id === "antigravity-acp" ? "oauth" : (p.category || "apikey");
-}
-
 function primaryAlias(p) {
   return Array.isArray(p.alias) ? p.alias[0] : p.alias || p.id;
 }
@@ -340,19 +335,29 @@ export function renderProvidersPage(port = 20120, query = {}, lang = DEFAULT_LAN
   const allCustom = listCustomModels();
 
   const sections = SECTIONS.map((s) => {
+    const getRank = (p) => {
+      if (p.noAuth) return 0;
+      const healthy = p.accountSource === "acp"
+        ? listAntigravityAcpProfiles().filter(a => a.status === "ready" || a.status === "limited").length
+        : accountStats(byProvider.get(p.id) || []).healthy;
+      return healthy > 0 ? 1 : 2;
+    };
     const providers = getAllProviders()
-      .filter((p) => displayCategory(p) === s.category)
+      .filter((p) => (p.category || "apikey") === s.category)
       // Ready (noAuth) first, then connected, then alphabetical.
       .sort((a, b) => {
-        const ra = a.noAuth ? 0 : accountStats(byProvider.get(a.id) || []).healthy > 0 ? 1 : 2;
-        const rb = b.noAuth ? 0 : accountStats(byProvider.get(b.id) || []).healthy > 0 ? 1 : 2;
+        const ra = getRank(a);
+        const rb = getRank(b);
         return ra - rb || a.name.localeCompare(b.name);
       });
     if (providers.length === 0) return "";
 
     const cards = providers
       .map((p, index) => {
-        const stats = accountStats(byProvider.get(p.id) || []);
+        const acpProfiles = p.accountSource === "acp" ? listAntigravityAcpProfiles() : null;
+        const stats = acpProfiles
+          ? { total: acpProfiles.length, healthy: acpProfiles.filter(a => a.status === "ready" || a.status === "limited").length }
+          : accountStats(byProvider.get(p.id) || []);
         const isConnected = Boolean(p.noAuth || stats.healthy > 0);
         const modelCount = countProviderModels(
           p,
@@ -629,6 +634,7 @@ const OAUTH_SCRIPT = `
 
 
 function renderAddAccountModal(p) {
+  if (p.accountSource === "acp") return "";
   const id = escapeHtml(p.id);
   const title = `<h3>Add ${escapeHtml(p.name)} Account</h3>`;
 
@@ -917,7 +923,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
   const notice = importNotice(query, p);
 
   const alias = primaryAlias(p);
-  const acpProfiles = p.id === "antigravity-acp" ? listAntigravityAcpProfiles() : [];
+  const acpProfiles = p.accountSource === "acp" ? listAntigravityAcpProfiles() : [];
   const isAcp = p.accountSource === "acp";
   const acpEnabled = isAcp && isAntigravityAcpEnabled();
   const accounts = getConnections(p.id);
@@ -2382,7 +2388,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
               <div class="chassis-meta-line">
                 <span>PREFIX: <code>${escapeHtml(alias)}/</code></span>
                 <span>&middot;</span>
-                <span>CATEGORY: ${escapeHtml(displayCategory(p).toUpperCase())}</span>
+                <span>CATEGORY: ${escapeHtml((p.category || "apikey").toUpperCase())}</span>
                 <span>&middot;</span>
                 <span class="chassis-node-status">NODE: ${isAcp ? `${stats.healthy}/${stats.total} ACTIVE` : p.noAuth ? "NO-AUTH READY" : `${stats.healthy}/${stats.total} ACTIVE`}</span>
               </div>
@@ -2547,7 +2553,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
 
     ${isAcp ? renderAgyAuthChannels({ accounts: acpProfiles, active: resolveActiveAccount(), lang: currentLang, notice: query.acp_notice }) : ""}
 
-    ${p.id !== "antigravity-acp" ? `
+    ${!isAcp ? `
     <!-- SECTION 2: ACCOUNTS ROSTER (CHANNEL STRIPS) -->
     <div class="card channel-strips-card" id="akun">
       <div class="hw-screw screw-tl"></div>
@@ -2611,7 +2617,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
           </form>`
               : ""
           }
-          ${isAcp ? `<form action="/dashboard/providers/antigravity-acp/accounts/refresh-models" method="POST"><input type="hidden" name="id" value="${escapeHtml(resolveActiveAccount()?.id || "")}"><button class="btn-nb">↻ Refresh Models (${escapeHtml(resolveActiveAccount()?.name || "akun aktif")})</button></form>` : `${importModes.length > 0 ? `<button type="button" class="btn-nb" style="padding: 5px 12px; font-size: 11px;" onclick="openModal('import-models-modal')">Import Models</button>` : ""}<button type="button" class="btn-nb btn-nb-neon" style="padding: 5px 12px; font-size: 11px;" onclick="openModal('add-model-modal')">+ Add Custom Model</button>`}
+          ${isAcp ? `<form action="/dashboard/providers/antigravity/accounts/refresh-models" method="POST"><input type="hidden" name="id" value="${escapeHtml(resolveActiveAccount()?.id || "")}"><button class="btn-nb">↻ Refresh Models (${escapeHtml(resolveActiveAccount()?.name || "akun aktif")})</button></form>` : `${importModes.length > 0 ? `<button type="button" class="btn-nb" style="padding: 5px 12px; font-size: 11px;" onclick="openModal('import-models-modal')">Import Models</button>` : ""}<button type="button" class="btn-nb btn-nb-neon" style="padding: 5px 12px; font-size: 11px;" onclick="openModal('add-model-modal')">+ Add Custom Model</button>`}
         </div>
       </div>
 
@@ -2677,7 +2683,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
       </div>
     </div>
 
-    ${p.noAuth ? "" : renderAddAccountModal(p)}
+    ${p.noAuth || isAcp ? "" : renderAddAccountModal(p)}
 
     ${!isAcp ? importModal : ""}
 
@@ -2852,8 +2858,8 @@ export async function handleSetProxyRotation(c) {
 export async function handleSaveAntigravityAcp(c) {
   const body = await c.req.parseBody();
   const wantsEnabled = body.enabled === "true";
-  if (!setAntigravityAcpEnabled(wantsEnabled)) return c.redirect(`${backTo("antigravity-acp")}?notice=acp_invalid`);
-  return c.redirect(`${backTo("antigravity-acp")}?notice=acp_saved`);
+  if (!setAntigravityAcpEnabled(wantsEnabled)) return c.redirect(`${backTo("antigravity")}?notice=acp_invalid`);
+  return c.redirect(`${backTo("antigravity")}?notice=acp_saved`);
 }
 
 export async function handleSetProviderConcurrency(c) {

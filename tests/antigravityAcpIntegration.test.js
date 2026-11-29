@@ -1155,7 +1155,7 @@ test("workerRuntimeEnv isolates D-Bus session bus on Linux", () => {
   }
 });
 
-function fakeToolsClient({ initialize, chunks }) {
+function fakeToolsClient({ initialize, chunks = [], turns = null }) {
   const calls = [];
   let updateListener = null;
   const client = {
@@ -1166,10 +1166,11 @@ function fakeToolsClient({ initialize, chunks }) {
     setModel: async (params) => { calls.push(["setModel", params]); return {}; },
     prompt: async (params) => {
       calls.push(["prompt", params]);
-      for (const text of chunks) {
-        updateListener?.({ sessionId: "session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text } } });
+      const turn = turns?.[calls.filter(([m]) => m === "prompt").length - 1];
+      for (const item of turn?.updates || (turns ? [] : chunks.map((text) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } })))) {
+        updateListener?.({ sessionId: "session-1", update: item });
       }
-      return { stopReason: "end_turn" };
+      return { stopReason: turn?.stopReason || "end_turn" };
     },
     cancel: async (params) => { calls.push(["cancel", params]); },
     onUpdate: (callback) => { updateListener = callback; return () => { updateListener = null; }; },
@@ -1263,6 +1264,65 @@ test("tools bridge fallback: prepends systemPromptAppend to promptText when agen
   assert.equal(json.choices[0].finish_reason, "tool_calls");
   assert.equal(json.choices[0].message.content, null);
   assert.equal(json.choices[0].message.tool_calls[0].function.name, "ping");
+});
+
+test("native ACP tool turn gets one same-session corrective prompt and yields OpenAI tool_calls", async () => {
+  await reset([TWO_PROFILES[0]]);
+  const tool = [{ type: "function", function: { name: "read_file", parameters: { type: "object" } } }];
+  const corrective = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: '<zenith_tool_call>{"name":"read_file","arguments":{"path":"a"}}</zenith_tool_call>' } };
+  for (const stream of [false, true]) {
+    const { client, calls } = fakeToolsClient({ initialize: async () => ({ protocolVersion: 1 }), turns: [
+      { updates: [{ sessionUpdate: "tool_call" }] },
+      { updates: [corrective] },
+    ] });
+    const response = await executeAntigravityAcp({ body: { ...BODY, tools: tool, stream }, createClient: async () => client });
+    assert.equal(response.status, 200);
+    const prompts = calls.filter(([m]) => m === "prompt");
+    assert.equal(prompts.length, 2);
+    assert.equal(prompts[0][1].sessionId, prompts[1][1].sessionId);
+    assert.match(prompts[1][1].prompt[0].text, /Built-in ACP tools are disabled/);
+    if (!stream) {
+      const data = await response.json();
+      assert.equal(data.choices[0].finish_reason, "tool_calls");
+      assert.equal(data.choices[0].message.tool_calls[0].function.name, "read_file");
+    } else {
+      const frames = (await response.text()).split("\n\n").map((x) => x.replace(/^data:\s*/, "").trim()).filter((x) => x && x !== "[DONE]").map(JSON.parse);
+      assert.ok(frames.some((f) => f.choices?.[0]?.delta?.tool_calls?.length));
+      assert.equal(frames.find((f) => f.choices?.[0]?.finish_reason !== null)?.choices[0].finish_reason, "tool_calls");
+    }
+  }
+});
+
+test("native ACP empty corrective turn returns explicit error in streaming and non-streaming", async () => {
+  await reset([TWO_PROFILES[0]]);
+  for (const stream of [false, true]) {
+    const { client, calls } = fakeToolsClient({ initialize: async () => ({ protocolVersion: 1 }), turns: [
+      { updates: [{ sessionUpdate: "tool_call" }] },
+      { updates: [{ sessionUpdate: "tool_call_update" }] },
+    ] });
+    const response = await executeAntigravityAcp({ body: { ...BODY, tools: [{ type: "function", function: { name: "ping", parameters: {} } }], stream }, createClient: async () => client });
+    assert.equal(calls.filter(([m]) => m === "prompt").length, 2);
+    if (!stream) {
+      assert.equal(response.status, 502);
+      assert.equal((await response.json()).error.code, "acp_empty_tool_turn");
+    } else assert.match(await response.text(), /"code":"acp_empty_tool_turn"/);
+  }
+});
+
+test("ACP thought chunks are forwarded as reasoning_content and do not suppress empty-turn correction", async () => {
+  await reset([TWO_PROFILES[0]]);
+  const { client, calls } = fakeToolsClient({ initialize: async () => ({ protocolVersion: 1 }), turns: [
+    { updates: [{ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } }, { sessionUpdate: "tool_call" }] },
+    { updates: [{ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "more thought" } }, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: '<zenith_tool_call>{"name":"ping","arguments":{}}</zenith_tool_call>' } }] },
+  ] });
+  const body = { ...BODY, tools: [{ type: "function", function: { name: "ping", parameters: {} } }] };
+  const response = await executeAntigravityAcp({ body, createClient: async () => client });
+  const json = await response.json();
+  assert.equal(calls.filter(([m]) => m === "prompt").length, 2);
+  assert.equal(json.choices[0].message.reasoning_content, "thinkingmore thought");
+  const { client: streamClient } = fakeToolsClient({ initialize: async () => ({ protocolVersion: 1 }), turns: [{ updates: [{ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "stream thought" } }, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } }] }] });
+  const streamed = await executeAntigravityAcp({ body: { ...BODY, stream: true }, createClient: async () => streamClient });
+  assert.match(await streamed.text(), /"reasoning_content":"stream thought"/);
 });
 
 test("tools bridge streaming: buffers split <zenith_tool_call> tags without leaking XML into delta.content and emits delta.tool_calls", async () => {

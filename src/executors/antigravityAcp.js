@@ -53,9 +53,7 @@ function quotaError(accountId, bucket, resetAt) {
 }
 function appendTextFromUpdate(params) {
   const update = params?.update;
-  if (update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
-    return update.content.text;
-  }
+  if ((update?.sessionUpdate === "agent_message_chunk" || update?.sessionUpdate === "agent_thought_chunk") && update.content?.type === "text" && typeof update.content.text === "string") return update.content.text;
   return "";
 }
 
@@ -81,6 +79,8 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   let settled = false;
   let overflowed = false;
   let toolCallCount = 0;
+  let emittedMessageText = false;
+  let sawNativeToolCall = false;
   let consumerCancelled = false;
   let promptDispatched = false;
   let turnError = null;
@@ -194,8 +194,16 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
 
       unsubscribe = typeof client.onUpdate === "function" ? client.onUpdate((params) => {
         if (params?.sessionId !== sessionId || settled || consumerCancelled || overflowed) return;
+        const update = params?.update;
+        if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") sawNativeToolCall = true;
+        if (update?.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
+          const thoughtText = update.content.text;
+          if (thoughtText) emitDeltaWithLimit({ reasoning_content: thoughtText }, Buffer.byteLength(thoughtText, "utf8"));
+          return;
+        }
         let text = appendTextFromUpdate(params);
         if (!text) return;
+        emittedMessageText = true;
         if (quotaPrefixBuffer || quotaPrefix.startsWith(text) || text.startsWith(quotaPrefix)) {
           quotaPrefixBuffer += text;
           const bufferedQuota = parseAntigravityQuotaMessage(quotaPrefixBuffer);
@@ -222,8 +230,17 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
       void (async () => {
         try {
           promptDispatched = true;
-          const result = await client.prompt({ sessionId, prompt: [{ type: "text", text: body.promptText }] });
+          let result = await client.prompt({ sessionId, prompt: [{ type: "text", text: body.promptText }] });
           if (consumerCancelled || settled || overflowed) return;
+          if (hasTools && result?.stopReason === "end_turn" && sawNativeToolCall && !emittedMessageText && toolCallCount === 0 && !signal?.aborted) {
+            result = await client.prompt({ sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output your intended tool call now using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text.' }] });
+            if (consumerCancelled || settled || overflowed) return;
+            if (sawNativeToolCall && !emittedMessageText && toolCallCount === 0) {
+              finishError("acp_empty_tool_turn", "ACP returned an empty native-tool turn after the corrective prompt");
+              turnError = Object.assign(new Error("ACP empty native-tool turn"), { code: "acp_empty_tool_turn" });
+              return;
+            }
+          }
           if (signal?.aborted || result?.stopReason === "cancelled") {
             finishError("acp_turn_cancelled", "ACP turn was cancelled");
             return;
@@ -510,14 +527,31 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
   try {
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
     promptDispatched = true;
-    const result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: effectivePromptText }] });
+    let result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: effectivePromptText }] });
     if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
-    const stopReason = result?.stopReason;
+    let stopReason = result?.stopReason;
+    let text = collector.text();
+    let parsed = hasTools ? parseZenithToolCalls(text) : { text, toolCalls: [] };
+    if (parseAntigravityQuotaMessage(text)) {
+      const quota = parseAntigravityQuotaMessage(text);
+      markAntigravityAcpAccountLimited(ready.accountId, quota.resetAt, ready.bucket);
+      maybeAutoSwitchOnLimit({ accountId: ready.accountId, bucket: ready.bucket, resetAt: quota.resetAt });
+      return quotaError(ready.accountId, ready.bucket, quota.resetAt);
+    }
+    if (hasTools && stopReason === "end_turn" && collector.sawNativeToolCall() && !text && parsed.toolCalls.length === 0) {
+      result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output your intended tool call now using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text.' }] });
+      if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
+      stopReason = result?.stopReason;
+      text = collector.text();
+      parsed = parseZenithToolCalls(text);
+      if (collector.sawNativeToolCall() && !text && parsed.toolCalls.length === 0) return openAiError("ACP returned an empty native-tool turn after the corrective prompt", "upstream_error", "acp_empty_tool_turn", 502);
+    }
     const finishReason = mapStopReason(stopReason);
     if (!finishReason) {
       return openAiError("ACP worker returned an invalid turn result", "upstream_error", "acp_protocol_error", 502);
     }
-    const text = collector.text();
+    text = collector.text();
+    parsed = hasTools ? parseZenithToolCalls(text) : { text, toolCalls: [] };
     const quota = parseAntigravityQuotaMessage(text);
     if (quota) {
       // The prompt was already dispatched: report the limit, never replay on another account.
@@ -528,7 +562,6 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     let message = { role: "assistant", content: text };
     let finalFinishReason = finishReason;
     if (hasTools) {
-      const parsed = parseZenithToolCalls(text);
       if (parsed.toolCalls.length > 0) {
         message = { role: "assistant", content: parsed.text || null, tool_calls: parsed.toolCalls };
         finalFinishReason = "tool_calls";
@@ -539,7 +572,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model: body.model,
-      choices: [{ index: 0, message, finish_reason: finalFinishReason }],
+      choices: [{ index: 0, message: { ...message, ...(collector.reasoning() ? { reasoning_content: collector.reasoning() } : {}) }, finish_reason: finalFinishReason }],
     }), {
       status: 200,
       headers: {

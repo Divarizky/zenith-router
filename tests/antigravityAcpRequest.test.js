@@ -71,6 +71,8 @@ test("accepts OpenAI tools, tool_choice, parallel_tool_calls, and serializes ass
   assert.equal(res.ok, true);
   assert.equal(res.hasTools, true);
   assert.deepEqual(res.ignoredParams, []);
+  assert.match(res.systemPromptAppend, /DISABLED and will ALWAYS fail or be denied/);
+  assert.match(res.systemPromptAppend, /NEVER invoke any built-in\/native tool/);
   assert.match(res.systemPromptAppend, /<zenith_tool_call>/);
   assert.match(res.systemPromptAppend, /get_weather/);
   assert.match(res.systemPromptAppend, /FORCED/);

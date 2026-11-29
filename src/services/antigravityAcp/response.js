@@ -17,10 +17,15 @@ export function quotaErrorPayload(bucket, resetAt, now = Date.now()) {
 
 export function createTurnCollector(sessionId) {
   const chunks = [];
+  const thoughts = [];
+  let nativeToolCall = false;
   return { onUpdate(params) {
     const update = params?.update;
-    if (params?.sessionId === sessionId && update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") chunks.push(update.content.text);
-  }, text() { return chunks.join(""); } };
+    if (params?.sessionId !== sessionId) return;
+    if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") nativeToolCall = true;
+    if (update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") chunks.push(update.content.text);
+    if (update?.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text" && typeof update.content.text === "string") thoughts.push(update.content.text);
+  }, text() { return chunks.join(""); }, reasoning() { return thoughts.join(""); }, sawNativeToolCall() { return nativeToolCall; } };
 }
 
 /** Parses one JSON body inside `<zenith_tool_call>...</zenith_tool_call>` into an OpenAI tool_call object, or null if invalid. */

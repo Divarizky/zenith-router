@@ -92,6 +92,8 @@ function extractMessageText(content) {
 
 function buildToolSystemPromptAppend(tools, toolChoice, parallelToolCalls) {
   const lines = [
+    "IMPORTANT: This session runs behind a stateless proxy. All built-in/native ACP tools (read_file, write_file, edit_file, run_command, search_web, list_dir, etc.) are DISABLED and will ALWAYS fail or be denied.",
+    "NEVER invoke any built-in/native tool. For EVERY tool call, ALWAYS emit <zenith_tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</zenith_tool_call> using a declared external tool.",
     "You have access to the following external tools.",
     "To call a tool, output a raw JSON object inside <zenith_tool_call>...</zenith_tool_call> tags:",
     '<zenith_tool_call>{"name":"<tool_name>","arguments":{...}}</zenith_tool_call>',

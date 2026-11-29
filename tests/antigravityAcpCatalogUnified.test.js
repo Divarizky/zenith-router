@@ -411,7 +411,10 @@ test("sessionThoughtLevels do not leak onto other models with variants, and Clau
           { value: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
           { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
           { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+          { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 (Thinking)" },
+          { value: "claude-opus-4-6-thinking", name: "Claude Opus 4.6 (Thinking)" },
           { value: "gpt-oss-120b-medium", name: "GPT OSS 120B Medium" },
+          { value: "gemini-pro-orchestrator", name: "Gemini Pro Orchestrator" },
         ],
       },
       {
@@ -453,6 +456,9 @@ test("sessionThoughtLevels do not leak onto other models with variants, and Clau
     ["claude-sonnet-5-5", { levels: ["low", "medium", "high"], defaultLevel: "medium" }],
     ["claude-opus-5-5", { levels: ["low", "medium", "high"], defaultLevel: "medium" }],
     ["gpt-oss-120b-medium", null],
+    ["claude-sonnet-4-6", null],
+    ["claude-opus-4-6-thinking", null],
+    ["gemini-pro-orchestrator", null],
   ]);
   recordAntigravityAcpAccountCatalog(accId, session, { source: "quota", perModelThinking });
   // Simulate a subsequent chat session recording without perModelThinking
@@ -469,7 +475,10 @@ test("sessionThoughtLevels do not leak onto other models with variants, and Clau
   assert.deepEqual(claudeOpus?.thinking_levels, ["low", "medium", "high"]);
   assert.equal(claudeOpus?.capabilities?.reasoning, true);
   assert.equal(gptOss?.thinking_levels, undefined);
-  assert.equal(gptOss?.capabilities?.reasoning, false);
+  assert.equal(gptOss?.capabilities?.reasoning, true);
+  assert.equal(models.find((m) => m.root === "claude-sonnet-4-6")?.capabilities?.reasoning, true);
+  assert.equal(models.find((m) => m.root === "claude-opus-4-6-thinking")?.capabilities?.reasoning, true);
+  assert.equal(models.find((m) => m.root === "gemini-pro-orchestrator")?.capabilities?.reasoning, false);
   assert.deepEqual(geminiPro?.thinking_levels, ["low", "high"]);
 
   setAntigravityAcpEnabled(false);

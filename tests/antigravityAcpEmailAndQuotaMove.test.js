@@ -317,8 +317,10 @@ test("4. Model Directory on Antigravity does not render GRATIS badge or Gratis (
 
   // No GRATIS badge in the table
   assert.doesNotMatch(html, /<span class="tag-fusion tag-free">Gratis<\/span>/);
-  // No Gratis filter pill
+  // No Gratis filter pill; ACP table omits the per-level THINKING column but retains the capability badge.
   assert.doesNotMatch(html, /data-cat-filter="free">Gratis/);
+  assert.doesNotMatch(html, /<th>THINKING<\/th>/);
+  assert.match(html, /<th>BUCKET<\/th><th>AKUN<\/th>/);
 });
 
 test("5. Quota page (/dashboard/usage) displays Antigravity cards and /dashboard/quota/sync handles acp-* IDs with mode: quota", async () => {

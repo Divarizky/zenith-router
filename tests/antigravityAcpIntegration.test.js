@@ -114,14 +114,14 @@ function protocolFixture({ authAt = null } = {}) {
   return child;
 }
 
-function fakeClient({ initialize = async () => ({ protocolVersion: 1 }), session = async () => ({ sessionId: "session-1", configOptions: [{ id: "model", category: "model", type: "select", options: [{ value: "gemini-3.8-flash", name: "Flash" }] }] }), prompt = async () => ({ stopReason: "end_turn" }), cancel = async () => {}, update = null } = {}) {
+function fakeClient({ initialize = async () => ({ protocolVersion: 1 }), session = async () => ({ sessionId: "session-1", configOptions: [{ id: "model", category: "model", type: "select", options: [{ value: "gemini-3.8-flash", name: "Flash" }] }] }), setConfigOption = async () => ({}), prompt = async () => ({ stopReason: "end_turn" }), cancel = async () => {}, update = null } = {}) {
   const calls = [];
   let updateListener = null;
   const client = {
     cwd: "/srv/zenith/workers/agy-account-1",
     initialize: async (params) => { calls.push(["initialize", params]); return initialize(params); },
     newSession: async (params) => { calls.push(["newSession", params]); return session(params); },
-    setConfigOption: async (params) => { calls.push(["setConfigOption", params]); return {}; },
+    setConfigOption: async (params) => { calls.push(["setConfigOption", params]); return setConfigOption(params); },
     setModel: async (params) => { calls.push(["setModel", params]); return {}; },
     prompt: async (params) => { calls.push(["prompt", params]); (updateListener || update)?.({ sessionId: "session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text: "answer" } } }); return prompt(params); },
     cancel: async (params) => { calls.push(["cancel", params]); return cancel(params); },
@@ -861,6 +861,26 @@ test("model catalog: configOptions merges with availableModels variants, legacy 
   assert.equal(legacy.models[0].bucket, "gemini");
   assert.equal(parseSessionModelCatalog({ configOptions: [{ category: "mode", type: "select", id: "q", options: [] }] }), null);
   assert.equal(parseSessionModelCatalog({}), null);
+});
+
+test("base config model plus suffixed live variant accepts requested reasoning effort", async () => {
+  await reset(TWO_PROFILES);
+  const { client } = fakeClient({
+    session: async () => ({
+      sessionId: "session-1",
+      configOptions: [{ id: "model", category: "model", type: "select", options: [{ value: "gemini-4-hydrogen", name: "Hydrogen" }] }],
+      models: { availableModels: [{ modelId: "gemini-4-hydrogen-high", name: "Hydrogen High" }] },
+    }),
+    setConfigOption: async ({ configId, value }) => ({ configOptions: [
+      { id: "model", category: "model", currentValue: configId === "model" ? value : "gemini-4-hydrogen", options: [{ value: "gemini-4-hydrogen", name: "Hydrogen" }] },
+      { id: "thought_level", category: "thought_level", currentValue: value === "high" ? "high" : null, options: [{ value: "high" }] },
+    ] }),
+  });
+  const res = await executeAntigravityAcp({
+    body: { model: "agy/gemini-4-hydrogen", reasoning_effort: "high", messages: [{ role: "user", content: "hello" }] },
+    createClient: async () => client,
+  });
+  assert.equal(res.status, 200);
 });
 
 test("requested model is selected via set_config_option before prompt; legacy uses set_model", async () => {

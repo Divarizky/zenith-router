@@ -1046,7 +1046,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
           <td class="select-cell" style="width: 32px;">${selectCell}</td>
           <td><code>${escapeHtml(alias)}/${escapeHtml(modelId)}</code>${capabilityIcons(capabilities)}${capBadges.join("")}</td>
           <td>${escapeHtml(name || modelId)}${isFree ? ` <span class="tag-fusion tag-free">Gratis</span>` : ""}</td>
-          ${isAcp ? `<td>${(capabilities?.thinking_levels || []).map(level => `<span class="pill ${level === capabilities?.default_thinking_level ? "pill-success" : ""}">${escapeHtml(level)}</span>`).join(" ") || "—"}</td><td>${escapeHtml(capabilities?.bucket || "—")}</td><td>${escapeHtml(capabilities?.availability === "active_account" ? "1/1" : "0/1")}</td>` : `<td>${SOURCE_CELL[source]}</td>`}
+          ${isAcp ? `<td>${escapeHtml(capabilities?.bucket || "—")}</td><td>${escapeHtml(capabilities?.availability === "active_account" ? "1/1" : "0/1")}</td>` : `<td>${SOURCE_CELL[source]}</td>`}
           <td>${disabled ? `<span class="tag-status tag-status-cooldown">NONAKTIF</span>` : `<span class="tag-status tag-status-operational">AKTIF</span>`}</td>
           <td style="text-align: right;">
             <div style="display: inline-flex; align-items: center; gap: 8px;">
@@ -2673,7 +2673,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
               </th>
               <th>MODEL ID &amp; CAPABILITIES</th>
               <th>NAMA RESMI</th>
-              <th>${isAcp ? "THINKING" : "SUMBER"}</th>
+              ${isAcp ? "" : "<th>SUMBER</th>"}
               ${isAcp ? "<th>BUCKET</th><th>AKUN</th>" : ""}
               <th>STATUS</th>
               <th style="text-align: right;">SWITCH OPERASIONAL</th>

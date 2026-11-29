@@ -412,7 +412,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       const selectResult = await selectModel(client, session, catalog, resolvedLive);
       if (catalog.method === "config_option" && Array.isArray(selectResult?.configOptions)) {
         const opt = selectResult.configOptions.find((o) => o?.id === catalog.configId);
-        const expectedVal = (level && entry.variants?.[level]) || entry.id;
+        const expectedVal = selectResult.selectedModelValue || (level && entry.variants?.[level]) || entry.id;
         if (opt && opt.currentValue !== undefined && opt.currentValue !== expectedVal) {
           throw Object.assign(new Error("model selection not applied"), { code: "ACP_MODEL_SELECT_REJECTED" });
         }
@@ -458,7 +458,9 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         releaseSlot?.();
         return openAiError("The active Antigravity ACP account is unavailable", "upstream_error", "acp_active_account_unavailable", 503);
       }
-      setStatus(error?.code === -32000 ? "needs_login" : "unavailable");
+      if (error?.code !== "ACP_MODEL_SELECT_REJECTED") {
+        setStatus(error?.code === -32000 ? "needs_login" : "unavailable");
+      }
       const errorCode = error?.code === "ACP_PROTOCOL_VERSION" ? "acp_protocol_version" : stage === "prompt" ? "acp_outcome_unknown" : `acp_${stage}_failed`;
       return openAiError("ACP worker request failed; no automatic replay was attempted", "upstream_error", errorCode, 502);
     } finally {

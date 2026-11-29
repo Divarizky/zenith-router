@@ -216,7 +216,7 @@ export function getProviderModels(p) {
         availability: m.availability || null,
       };
       if (Array.isArray(m.thinkingLevels)) {
-        storedCaps.reasoning = m.thinkingLevels.length > 0;
+        if (m.thinkingLevels.length > 0) storedCaps.reasoning = true;
         storedCaps.thinking_levels = m.thinkingLevels;
         storedCaps.default_thinking_level = m.defaultLevel || null;
       }

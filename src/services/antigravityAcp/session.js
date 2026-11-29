@@ -1,4 +1,5 @@
 import pkg from "../../../package.json" with { type: "json" };
+import { flattenSelectOptions } from "./catalog.js";
 
 /** Initialize one ACP client and create its session with consistent cancellation/binding guards. */
 export async function openAcpSession(
@@ -42,8 +43,9 @@ export async function openAcpSession(
 export async function selectModel(client, session, catalog, resolved) {
   const { entry, level } = resolved;
   const variantId = level && entry.variants?.[level];
+  const modelOptions = flattenSelectOptions(session.configOptions?.find((o) => o?.id === catalog.configId)?.options);
   const value = catalog.method === "config_option"
-    ? (session.configOptions?.find((o) => o?.id === catalog.configId)?.options?.some((o) => o?.value === variantId) ? variantId : (entry.selectValue || entry.id))
+    ? (variantId && modelOptions.some((o) => (o?.value ?? o?.id ?? o?.modelId) === variantId) ? variantId : (entry.selectValue || entry.id))
     : (variantId || entry.id);
   if (catalog.method === "legacy" && typeof client.setModel === "function") {
     return client.setModel({ sessionId: session.sessionId, modelId: value });
@@ -54,9 +56,10 @@ export async function selectModel(client, session, catalog, resolved) {
     const thought = options.find((o) => o && (o.category === "thought_level" || o.category === "thinking_level" || o.id === "thought_level" || o.id === "thinking_level"));
     const values = (thought?.options || []).flatMap((o) => Array.isArray(o.options) ? o.options : [o]).map((o) => String(o?.value ?? o?.id ?? "").toLowerCase());
     if (level && thought && values.includes(level.toLowerCase())) {
-      return await client.setConfigOption({ sessionId: session.sessionId, configId: thought.id || catalog.thinkingConfigId || "thinking_level", value: level });
+      const thinkingResult = await client.setConfigOption({ sessionId: session.sessionId, configId: thought.id || catalog.thinkingConfigId || "thinking_level", value: level });
+      return { ...thinkingResult, selectedModelValue: value };
     }
-    return result;
+    return { ...result, selectedModelValue: value };
   }
   if (typeof client.setModel === "function") return client.setModel({ sessionId: session.sessionId, modelId: value });
   throw Object.assign(new Error("model selection unsupported"), { code: "ACP_MODEL_SELECT_UNSUPPORTED" });

@@ -50,14 +50,29 @@ test("rtk service - preserves consecutive blank lines without collapsing (Option
   assert.strictEqual(result.condensedText, textWithBlankLines);
 });
 
-test("rtk service - suppresses only when repeatCount >= 3", () => {
+test("rtk service - suppresses only when repeatCount >= 3 and compression saves space", () => {
   const twoRepeats = "item 1\nitem 1\nitem 2";
   const res2 = condenseContent(twoRepeats);
   assert.strictEqual(res2.condensedText, twoRepeats, "2 identical lines are not suppressed");
 
-  const threeRepeats = "item 1\nitem 1\nitem 1\nitem 2";
+  const shortRepeats = "ok\nok\nok";
+  const shortResult = condenseContent(shortRepeats);
+  assert.strictEqual(shortResult.condensedText, shortRepeats, "a marker must not increase output size");
+  assert.strictEqual(shortResult.savedChars, 0);
+
+  const longLine = "a sufficiently long repeated log line that benefits from compression";
+  const threeRepeats = `${longLine}\n${longLine}\n${longLine}\nitem 2`;
   const res3 = condenseContent(threeRepeats);
   assert.ok(res3.condensedText.includes("duplicate lines suppressed"));
+  assert.ok(res3.condensedLength < res3.originalLength);
+  assert.ok(res3.savedChars > 0);
+});
+
+test("rtk service - preserves an unterminated code fence through end of text", () => {
+  const text = `Before\n\`\`\`javascript\nrepeated code line\nrepeated code line\nrepeated code line\nAfter`;
+  const result = condenseContent(text);
+  assert.strictEqual(result.condensedText, text);
+  assert.strictEqual(result.savedChars, 0);
 });
 
 test("rtk service - condenseMessages processes messages array and tracks metrics", () => {

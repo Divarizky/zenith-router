@@ -3,48 +3,56 @@
  * In-process prompt and tool-output condenser
  */
 
-function deduplicateLines(text) {
-  const lines = text.split("\n");
-  const result = [];
-  let currentLine = null;
+function hasCompressibleRun(text) {
+  let lineStart = 0;
+  let previousLine = null;
   let repeatCount = 0;
 
-  function flushRepeat() {
-    // Blank lines (empty or whitespace only) are never suppressed
-    if (currentLine !== null && currentLine.trim() === "") {
-      for (let i = 0; i < repeatCount; i++) {
-        result.push(currentLine);
-      }
-      repeatCount = 0;
-      return;
-    }
+  while (lineStart <= text.length) {
+    const newlineIndex = text.indexOf("\n", lineStart);
+    const lineEnd = newlineIndex === -1 ? text.length : newlineIndex;
+    const line = text.slice(lineStart, lineEnd);
 
-    if (repeatCount >= 3) {
-      // Keep first line, suppress the rest
-      result.push(currentLine);
-      result.push(`[... ${repeatCount - 1} duplicate lines suppressed ...]`);
-    } else {
-      for (let i = 0; i < repeatCount; i++) {
-        result.push(currentLine);
-      }
-    }
-    repeatCount = 0;
-  }
-
-  for (const line of lines) {
-    if (line === currentLine) {
+    if (line === previousLine) {
       repeatCount++;
     } else {
-      if (repeatCount > 0) {
-        flushRepeat();
-      }
-      currentLine = line;
+      previousLine = line;
       repeatCount = 1;
     }
+
+    if (repeatCount >= 3 && line.trim() !== "") return true;
+    if (newlineIndex === -1) break;
+    lineStart = newlineIndex + 1;
   }
 
-  if (repeatCount > 0) {
-    flushRepeat();
+  return false;
+}
+
+function deduplicateLines(text) {
+  if (!text.includes("\n") || !hasCompressibleRun(text)) return text;
+
+  const lines = text.split("\n");
+  const result = [];
+
+  for (let i = 0; i < lines.length;) {
+    let j = i + 1;
+    while (j < lines.length && lines[j] === lines[i]) j++;
+
+    const repeatCount = j - i;
+    const line = lines[i];
+    const marker = `[... ${repeatCount - 1} duplicate lines suppressed ...]`;
+    const originalRun = lines.slice(i, j).join("\n");
+    const condensedRun = `${line}\n${marker}`;
+
+    // Blank lines never get suppressed, and short runs do not qualify.
+    // Keep the original run if the marker would make it longer.
+    if (line.trim() !== "" && repeatCount >= 3 && condensedRun.length < originalRun.length) {
+      result.push(line, marker);
+    } else {
+      result.push(...lines.slice(i, j));
+    }
+
+    i = j;
   }
 
   return result.join("\n");
@@ -68,25 +76,45 @@ export function condenseContent(text) {
 
   const originalLength = text.length;
 
-  // Split into segments by code blocks (```...```)
-  const segments = text.split(/(```[\s\S]*?```)/g);
-  const processedSegments = [];
+  // Avoid scanning and rebuilding text that cannot contain a compressible run.
+  if (!text.includes("\n") || !hasCompressibleRun(text)) {
+    return {
+      condensedText: text,
+      originalLength,
+      condensedLength: originalLength,
+      savedChars: 0,
+      savedTokensEstimate: 0,
+    };
+  }
 
-  for (const seg of segments) {
-    if (seg.startsWith("```") && seg.endsWith("```")) {
-      // Segment is a code block - preserve intact
-      processedSegments.push(seg);
-    } else {
-      // Non-code segment (prose, terminal logs, diff output).
-      // Blank lines are preserved intact without collapsing.
-      const deduped = deduplicateLines(seg);
-      processedSegments.push(deduped);
+  // Walk fence pairs explicitly so an unmatched opening fence protects the
+  // remainder of the text as code instead of treating it as prose.
+  const processedSegments = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const openingFence = text.indexOf("```", cursor);
+    if (openingFence === -1) {
+      processedSegments.push(deduplicateLines(text.slice(cursor)));
+      cursor = text.length;
+      break;
     }
+
+    processedSegments.push(deduplicateLines(text.slice(cursor, openingFence)));
+    const closingFence = text.indexOf("```", openingFence + 3);
+    if (closingFence === -1) {
+      processedSegments.push(text.slice(openingFence));
+      cursor = text.length;
+      break;
+    }
+
+    const codeEnd = closingFence + 3;
+    processedSegments.push(text.slice(openingFence, codeEnd));
+    cursor = codeEnd;
   }
 
   const condensedText = processedSegments.join("");
   const condensedLength = condensedText.length;
-  const savedChars = Math.max(0, originalLength - condensedLength);
+  const savedChars = originalLength - condensedLength;
   const savedTokensEstimate = Math.ceil(savedChars / 4);
 
   return {

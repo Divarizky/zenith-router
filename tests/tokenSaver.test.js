@@ -33,7 +33,7 @@ test("tokenSaver pipeline - Caveman is off unless explicitly enabled", () => {
 });
 
 test("tokenSaver pipeline - RTK leaves tool results and assistant turns untouched", () => {
-  const fileContents = "function a() {\n\n\n\n}\n// x\n// x\n// x\n// x";
+  const fileContents = "function a() {\n\n\n\n}\n// repeated diagnostic line intentionally long enough for RTK compression\n// repeated diagnostic line intentionally long enough for RTK compression\n// repeated diagnostic line intentionally long enough for RTK compression\n// repeated diagnostic line intentionally long enough for RTK compression";
   const body = {
     model: "gpt-4o",
     messages: [

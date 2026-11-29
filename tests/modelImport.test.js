@@ -48,7 +48,7 @@ test("import modes - free-only import is dropped for providers that sync free mo
   assert.deepStrictEqual(getImportModes(getProvider("ovhcloud")), ["all"]);
   assert.deepStrictEqual(getImportModes(getProvider("xkiro")), ["all"]);
   assert.deepStrictEqual(getImportModes(getProvider("commandcode")), ["all"], "mode free disinkron otomatis");
-  assert.deepStrictEqual(getImportModes(getProvider("kiro")), []);
+  assert.deepStrictEqual(getImportModes(getProvider("kiro")), ["all"]);
 });
 
 test("opencode import - refused because its free models are synced automatically", async (t) => {
@@ -126,7 +126,7 @@ test("import - upstream error keeps the previous import and unsupported provider
   });
   assert.strictEqual(listImportedModels("kilocode").length, 5);
 
-  assert.strictEqual((await importProviderModels("kiro", "all")).code, "unsupported");
+  assert.strictEqual((await importProviderModels("kiro", "all")).code, "no_account");
 });
 
 test("dashboard import flow - modal, redirect notice, selection column, and clear", async (t) => {

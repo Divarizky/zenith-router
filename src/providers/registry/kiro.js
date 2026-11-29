@@ -7,6 +7,7 @@ export default {
   alias: ["kr", "kiro"],
   category: "free",
   format: "kiro",
+  catalogRefresh: true,
   transport: {
     baseUrl: "https://q.us-east-1.amazonaws.com/generateAssistantResponse",
     baseUrls: [
@@ -25,20 +26,15 @@ export default {
     tokenUrl: "https://prod.us-east-1.auth.desktop.kiro.dev/refreshToken",
   },
   models: [
-    { id: "claude-opus-5.5", name: "Claude Opus 5.5" },
-    { id: "claude-opus-5", name: "Claude Opus 5" },
-    { id: "claude-opus-4.8", name: "Claude Opus 4.8" },
-    { id: "claude-opus-4.7", name: "Claude Opus 4.7" },
-    { id: "claude-opus-4.5", name: "Claude Opus 4.5" },
-    { id: "claude-sonnet-5", name: "Claude Sonnet 5" },
+    { id: "auto", name: "Auto" },
     { id: "claude-sonnet-4.5", name: "Claude Sonnet 4.5" },
     { id: "claude-haiku-4.5", name: "Claude Haiku 4.5" },
+    { id: "claude-opus-4.5", name: "Claude Opus 4.5" },
     { id: "deepseek-3.2", name: "DeepSeek 3.2" },
-    { id: "qwen3-coder-next", name: "Qwen3 Coder Next" },
+    { id: "minimax-m2.5", name: "MiniMax M2.5" },
+    { id: "minimax-m2.1", name: "MiniMax M2.1" },
     { id: "glm-5", name: "GLM 5" },
-    { id: "gpt-5.6-sol", name: "GPT 5.6 Sol" },
-    { id: "gpt-5.6-terra", name: "GPT 5.6 Terra" },
-    { id: "gpt-5.6-luna", name: "GPT 5.6 Luna" },
+    { id: "qwen3-coder-next", name: "Qwen3 Coder Next" },
   ],
   oauth: {
     ssoOidcEndpoint: "https://oidc.us-east-1.amazonaws.com",

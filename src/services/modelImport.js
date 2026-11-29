@@ -5,6 +5,9 @@ import { applyConnectionAuth } from "./auth.js";
 import { requireResolvedProxy } from "./proxyPools.js";
 import { parseOpencodeCatalogFreeModels } from "./opencodeDiscovery.js";
 import { OPENCODE_CATALOG_URL } from "./opencodeCatalog.js";
+import { ensureKiroProfileArn } from "./kiroProfile.js";
+import { buildKiroIdentityHeaders } from "./kiroIdentity.js";
+import { refreshOAuthToken } from "./tokenRefresh.js";
 
 const IMPORT_TIMEOUT_MS = 20000;
 
@@ -257,6 +260,65 @@ const IMPORTERS = {
     modes: ["all"],
     parse: (json) => listOf(json).map((m) => ({ id: m.id, name: m.name || m.id, isFree: payloadSaysFree(m) })),
   },
+  kiro: {
+    modes: ["all"],
+    parse: (json) =>
+      (Array.isArray(json?.models) ? json.models : []).map((m) => {
+        const tokenLimits = m.tokenLimits || {};
+        const capabilities = {};
+        const maxInput = Number(tokenLimits.maxInputTokens);
+        const maxOutput = Number(tokenLimits.maxOutputTokens);
+        if (maxInput > 0) capabilities.contextWindow = maxInput;
+        if (maxOutput > 0) capabilities.maxOutput = maxOutput;
+        if (Array.isArray(m.supportedInputTypes)) capabilities.vision = m.supportedInputTypes.includes("IMAGE");
+        return {
+          id: m.modelId,
+          name: m.modelName || m.modelId,
+          isFree: true,
+          ...(Object.keys(capabilities).length ? { capabilities } : {}),
+        };
+      }),
+    liveIds: (json) => (Array.isArray(json?.models) ? json.models : []).map((m) => m?.modelId),
+    fetch: async (connection) => {
+      if (!connection) return { ok: false, code: "no_account" };
+      let current = connection;
+      if (current.auth_type === "oauth") {
+        try {
+          current = await refreshOAuthToken(current) || current;
+        } catch {
+          return { ok: false, code: "upstream_error" };
+        }
+      }
+      let proxyUrl;
+      try {
+        proxyUrl = requireResolvedProxy(current);
+      } catch {
+        return { ok: false, code: "upstream_error" };
+      }
+      const profile = await ensureKiroProfileArn(current, { proxyUrl });
+      if (!profile.ok && current.auth_type !== "api_key") return { ok: false, code: "upstream_error" };
+      const credentials = profile.ok ? profile.connection : current;
+      const region = credentials.credentials?.region || credentials.credentials?.aws_region || "us-east-1";
+      const url = new URL(`https://q.${region}.amazonaws.com/ListAvailableModels`);
+      url.searchParams.set("origin", "KIRO_CLI");
+      if (profile.profileArn) url.searchParams.set("profileArn", profile.profileArn);
+      const token = credentials.credentials?.access_token || credentials.credentials?.api_key || "";
+      const res = await getExecutor("kiro").execute({
+        url: url.toString(),
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          ...buildKiroIdentityHeaders({ kind: "executor", connectionId: credentials.id }),
+        },
+        timeoutMs: IMPORT_TIMEOUT_MS,
+        proxyUrl,
+        connection: credentials,
+      });
+      if (!res.ok) return { ok: false, code: "upstream_error", status: res.status };
+      return { ok: true, payload: await res.json() };
+    },
+  },
   xkiro: {
     url: "https://api.xkiro.com/v1/models",
     public: true,
@@ -351,6 +413,14 @@ export async function fetchProviderModels(provider) {
 
   const connection = getConnections(provider.id).find((c) => c.is_active === 1) || null;
   if (!connection && !importer.public && !provider.noAuth) return { ok: false, code: "no_account" };
+  if (importer.fetch) {
+    const result = await importer.fetch(connection);
+    if (!result.ok) return result;
+    const payload = result.payload;
+    const models = importer.parse(payload).filter((m) => typeof m.id === "string" && m.id);
+    const liveIds = importer.liveIds(payload).filter((id) => typeof id === "string" && id);
+    return { ok: true, models, liveIds };
+  }
 
   const headers = {
     Accept: "application/json",
@@ -409,6 +479,10 @@ export async function importProviderModels(providerId, mode = "all") {
   // Built-in (static or synced) models stay as they are; only extra ids are stored.
   const builtIn = new Set(getProviderModels(provider).map((m) => m.id));
   const rows = models.filter((m) => !builtIn.has(m.id));
+  if (provider.id === "kiro" && fetched.liveIds.length > 0) {
+    const { replaceRetiredModels } = await import("./modelOverrides.js");
+    replaceRetiredModels("kiro", [...builtIn].filter((id) => !fetched.liveIds.includes(id)));
+  }
 
   const db = getDb();
   const now = Date.now();

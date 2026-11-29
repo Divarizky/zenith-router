@@ -54,17 +54,19 @@ export async function acquirePooledAcpClient(profile, binding, { signal, createC
   if (!entry) {
     if (!createClient) throw Object.assign(new Error("ACP worker factory unavailable"), { code: "ACP_LOCAL_UNAVAILABLE" });
     const client = await createClient(profile.workerId, { signal });
+    let supportsSystemPromptAppend = false;
     try {
       const initialized = await client.initialize({ protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "zenith-router", version: "1" } });
       if (initialized?.protocolVersion !== 1) throw Object.assign(new Error("ACP protocol version mismatch"), { code: "ACP_PROTOCOL_VERSION" });
+      supportsSystemPromptAppend = initialized?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
     } catch (error) { await client.close?.(); throw error; }
-    entry = { key, client, fingerprint: fingerprintValue, created: Date.now(), lastUsed: Date.now(), turns: 0, busy: false, closed: false, timer: null, unsubscribeClose: null };
+    entry = { key, client, supportsSystemPromptAppend, fingerprint: fingerprintValue, created: Date.now(), lastUsed: Date.now(), turns: 0, busy: false, closed: false, timer: null, unsubscribeClose: null };
     entry.unsubscribeClose = client.onClose?.(() => { if (!entry.closed) void destroy(entry); }) || null;
     entries.set(key, entry);
   }
   entry.busy = true;
   clearTimeout(entry.timer);
-  return { client: entry.client, entry, initialized: true, released: false };
+  return { client: entry.client, entry, initialized: true, supportsSystemPromptAppend: Boolean(entry.supportsSystemPromptAppend), released: false };
 }
 
 export async function releasePooledAcpClient(lease, { error = null, promptDispatched = false, aborted = false } = {}) {

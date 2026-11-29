@@ -4,6 +4,7 @@ import { initDb } from "../src/db/index.js";
 import { setSetting } from "../src/services/settings.js";
 import { setAntigravityAcpWorkerLoaderForTests } from "../src/services/antigravityAcp/workers.js";
 import { acquirePooledAcpClient, drainPool, releasePooledAcpClient, resetAntigravityAcpPoolForTests, setAntigravityAcpPoolClientFactoryForTests } from "../src/services/antigravityAcp/pool.js";
+import { openAcpSession } from "../src/services/antigravityAcp/session.js";
 
 const accountA = "a".repeat(32), accountB = "b".repeat(32);
 function client() {
@@ -63,4 +64,38 @@ test("release after dispatched prompt evicts process; account drain closes remai
   await drainPool(accountA);
   assert.equal(count, 2);
   assert.ok(clients.every(c => c.closeCount === 1));
+});
+
+test("pooled lease captures systemPrompt.append capability and passes _meta on session/new", async () => {
+  await setup();
+  const newSessionCalls = [];
+  setAntigravityAcpPoolClientFactoryForTests(async () => ({
+    cwd: "/tmp",
+    initialize: async () => ({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+    }),
+    newSession: async (params) => {
+      newSessionCalls.push(params);
+      return { sessionId: "pooled-s1" };
+    },
+    close() {},
+    onClose() { return () => {}; },
+  }));
+
+  const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 });
+  assert.equal(lease.supportsSystemPromptAppend, true);
+
+  let applied = false;
+  await openAcpSession(lease.client, {
+    initialized: true,
+    supportsSystemPromptAppend: lease.supportsSystemPromptAppend,
+    systemPromptAppend: "Tool rules here",
+    onSystemPromptApplied: (v) => { applied = v; },
+  });
+  assert.equal(applied, true);
+  assert.equal(newSessionCalls[0]._meta?.antigravity?.systemPrompt?.append, "Tool rules here");
+
+  await releasePooledAcpClient(lease);
+  await drainPool();
 });

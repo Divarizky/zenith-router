@@ -223,8 +223,6 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
       ? `<span class="badge-tag" style="background: #6ee7b7; color: #000; font-weight: 800; font-size: 11px; padding: 3px 8px;">[${escapeHtml(tr("active")).toUpperCase()}]</span>`
       : `<form action="${BACK}/accounts/activate" method="POST" style="margin: 0; display: inline-flex;"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button type="submit" class="btn-nb" style="padding: 4px 10px; font-size: 11px;">${escapeHtml(tr("set_active"))}</button></form>`;
 
-    const refreshBtn = `<form action="${BACK}/accounts/refresh-models" method="POST" style="margin: 0; display: inline-flex;"><input type="hidden" name="id" value="${escapeHtml(account.id)}"><button type="submit" class="btn-nb" style="padding: 4px 10px; font-size: 11px;">↻ ${escapeHtml(tr("refresh_models"))}</button></form>`;
-
     return `<article class="acp-worker-row" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border);">
       <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 8px;">
         <strong style="font-size: 13.5px; font-weight: 800; letter-spacing: -0.01em;">${emailDisplay}</strong>
@@ -233,7 +231,6 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
       </div>
       <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap;">
         ${activeControl}
-        ${refreshBtn}
         <button type="button" class="btn-nb" style="padding: 4px 10px; font-size: 11px; align-items: center;" ${loginAttrs} onclick="zrAgyAcpLogin('${escapeHtml(account.id)}', this)">${escapeHtml(tr("login"))}</button>
         <form action="${BACK}/accounts/remove" method="POST" data-confirm="${escapeHtml(tr("remove_confirm"))}" style="margin: 0; display: inline-flex;">
           <input type="hidden" name="id" value="${escapeHtml(account.id)}">

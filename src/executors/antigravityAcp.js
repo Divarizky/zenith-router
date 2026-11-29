@@ -12,7 +12,7 @@ import {
 } from "../services/antigravityAcp/catalog.js";
 import { normalizeEffort } from "../services/antigravityAcp/thinking.js";
 import { openAcpSession, selectModel } from "../services/antigravityAcp/session.js";
-import { mapStopReason, createTurnCollector } from "../services/antigravityAcp/response.js";
+import { mapStopReason, createTurnCollector, parseZenithToolCalls, createToolCallStreamParser } from "../services/antigravityAcp/response.js";
 import { bucketForModel } from "../services/antigravityAcp/buckets.js";
 import { maybeAutoSwitchOnLimit, getActiveAntigravityAcpAccountId } from "../services/antigravityAcp/policy.js";
 import { getAntigravityAcpBucketLimits, acquireAntigravityAcpAccountSlot } from "../services/antigravityAcp/profiles.js";
@@ -71,7 +71,7 @@ function errorFrame(code, message) {
   return sseFrame({ error: { message, type: "upstream_error", code } });
 }
 
-function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, pooled = false, thinkingLevel = "none" }) {
+function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, pooled = false, thinkingLevel = "none", hasTools = false }) {
   const id = `chatcmpl-acp-${randomUUID()}`;
   const created = Math.floor(Date.now() / 1000);
   let controller;
@@ -79,6 +79,8 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   let quotaPrefixBuffer = "";
   const quotaPrefix = "Usage Limit Reached";
   let settled = false;
+  let overflowed = false;
+  let toolCallCount = 0;
   let consumerCancelled = false;
   let promptDispatched = false;
   let turnError = null;
@@ -122,6 +124,57 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   };
   const cancelOnAbort = () => { void abortTurn(true); };
 
+  const triggerOutputLimit = () => {
+    if (overflowed || settled || consumerCancelled) return;
+    overflowed = true;
+    finishError("acp_output_limit", "ACP response exceeded the supported output limit");
+    turnError = Object.assign(new Error("ACP output limit exceeded"), { code: "acp_output_limit" });
+    void abortTurn(false);
+  };
+
+  const emitDeltaWithLimit = (delta, byteCount) => {
+    if (overflowed || settled || consumerCancelled) return false;
+    outputBytes += byteCount;
+    if (outputBytes > MAX_STREAM_TEXT_BYTES) {
+      triggerOutputLimit();
+      return false;
+    }
+    enqueue(sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta, finish_reason: null }] }));
+    return true;
+  };
+
+  const toolParser = hasTools
+    ? createToolCallStreamParser({
+        maxBufferedBytes: MAX_STREAM_TEXT_BYTES,
+        onText(text) {
+          if (text) emitDeltaWithLimit({ content: text }, Buffer.byteLength(text, "utf8"));
+        },
+        onToolCall(toolCall) {
+          const idx = toolCallCount++;
+          const delta = {
+            tool_calls: [{
+              index: idx,
+              id: toolCall.id,
+              type: "function",
+              function: {
+                name: toolCall.function.name,
+                arguments: toolCall.function.arguments,
+              },
+            }],
+          };
+          const bytes = Buffer.byteLength(toolCall.function.name, "utf8") + Buffer.byteLength(toolCall.function.arguments, "utf8");
+          emitDeltaWithLimit(delta, bytes);
+        },
+        onBufferOverflow: triggerOutputLimit,
+      })
+    : null;
+
+  const emitChunkText = (chunkText) => {
+    if (!chunkText || overflowed || settled || consumerCancelled) return;
+    if (toolParser) toolParser.push(chunkText);
+    else emitDeltaWithLimit({ content: chunkText }, Buffer.byteLength(chunkText, "utf8"));
+  };
+
   const stream = new ReadableStream({
     start(streamController) {
       controller = streamController;
@@ -140,7 +193,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
       };
 
       unsubscribe = typeof client.onUpdate === "function" ? client.onUpdate((params) => {
-        if (params?.sessionId !== sessionId || settled || consumerCancelled) return;
+        if (params?.sessionId !== sessionId || settled || consumerCancelled || overflowed) return;
         let text = appendTextFromUpdate(params);
         if (!text) return;
         if (quotaPrefixBuffer || quotaPrefix.startsWith(text) || text.startsWith(quotaPrefix)) {
@@ -159,14 +212,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           emitQuotaError(quota);
           return;
         }
-        outputBytes += Buffer.byteLength(text);
-        if (outputBytes > MAX_STREAM_TEXT_BYTES) {
-          finishError("acp_output_limit", "ACP response exceeded the supported output limit");
-          turnError = Object.assign(new Error("ACP output limit exceeded"), { code: "acp_output_limit" });
-          void abortTurn(false);
-          return;
-        }
-        enqueue(sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: { content: text }, finish_reason: null }] }));
+        emitChunkText(text);
       }) : () => {};
       signal?.addEventListener("abort", cancelOnAbort, { once: true });
       if (signal?.aborted) {
@@ -177,7 +223,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
         try {
           promptDispatched = true;
           const result = await client.prompt({ sessionId, prompt: [{ type: "text", text: body.promptText }] });
-          if (consumerCancelled || settled) return;
+          if (consumerCancelled || settled || overflowed) return;
           if (signal?.aborted || result?.stopReason === "cancelled") {
             finishError("acp_turn_cancelled", "ACP turn was cancelled");
             return;
@@ -195,16 +241,16 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
             }
             const pendingText = quotaPrefixBuffer;
             quotaPrefixBuffer = "";
-            outputBytes += Buffer.byteLength(pendingText);
-            if (outputBytes > MAX_STREAM_TEXT_BYTES) {
-              finishError("acp_output_limit", "ACP response exceeded the supported output limit");
-              turnError = Object.assign(new Error("ACP output limit exceeded"), { code: "acp_output_limit" });
-              void abortTurn(false);
-              return;
-            }
-            enqueue(sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: { content: pendingText }, finish_reason: null }] }));
+            emitChunkText(pendingText);
+            if (overflowed || settled || consumerCancelled) return;
           }
-          const finishReason = ["max_tokens", "max_turn_requests"].includes(stopReason) ? "length" : "stop";
+          if (toolParser) {
+            toolParser.flush();
+            if (overflowed || settled || consumerCancelled) return;
+          }
+          const finishReason = toolCallCount > 0
+            ? "tool_calls"
+            : (["max_tokens", "max_turn_requests"].includes(stopReason) ? "length" : "stop");
           finish(`${sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}data: [DONE]\n\n`);
         } catch (error) {
           turnError = error;
@@ -248,7 +294,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
 
   const normalized = normalizeAcpChatRequest(body);
   if (!normalized.ok) return openAiError(normalized.message, normalized.type, normalized.code, normalized.status);
-  const { promptText, ignoredParams } = normalized;
+  const { promptText, ignoredParams, hasTools, systemPromptAppend } = normalized;
 
   if (body?.reasoning_effort !== undefined) {
     const norm = normalizeEffort(body.reasoning_effort);
@@ -326,7 +372,16 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       if (!isAntigravityAcpBindingCurrent(binding)) continue;
       stage = "session";
-      const session = await openAcpSession(client, { signal, binding, isBindingCurrent: isAntigravityAcpBindingCurrent, initialized: Boolean(poolLease) });
+      let systemPromptAppliedViaMeta = false;
+      const session = await openAcpSession(client, {
+        signal,
+        binding,
+        isBindingCurrent: isAntigravityAcpBindingCurrent,
+        initialized: Boolean(poolLease),
+        supportsSystemPromptAppend: Boolean(poolLease?.supportsSystemPromptAppend),
+        systemPromptAppend,
+        onSystemPromptApplied: (applied) => { systemPromptAppliedViaMeta = applied; },
+      });
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       if (!isAntigravityAcpBindingCurrent(binding)) continue;
       if (!session || typeof session.sessionId !== "string" || !session.sessionId) {
@@ -385,6 +440,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         accountName: profile.name,
         bucket: entry.bucket || bucketForModel(entry.id),
         thinkingLevel: level || "none",
+        systemPromptAppliedViaMeta,
       };
       keepClient = true;
       break;
@@ -421,19 +477,23 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
   }
 
+  const effectivePromptText = systemPromptAppend && !ready.systemPromptAppliedViaMeta
+    ? `${systemPromptAppend}\n\n${promptText}`
+    : promptText;
+
   if (body.stream === true) {
     const response = createStreamingResponse({
       client: ready.client,
       pooled: Boolean(ready.poolLease),
       sessionId: ready.sessionId,
-      body: { ...body, promptText },
+      body: { ...body, promptText: effectivePromptText },
       signal,
       accountId: ready.accountId,
       accountName: ready.accountName,
       bucket: ready.bucket,
       release: ready.release,
-      pooled: Boolean(ready.poolLease),
       thinkingLevel: ready.thinkingLevel,
+      hasTools,
     });
     if (ignoredParams.length) response.headers.set("x-zenith-acp-ignored-params", ignoredParams.join(", "));
     return response;
@@ -448,7 +508,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
   try {
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
     promptDispatched = true;
-    const result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: promptText }] });
+    const result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: effectivePromptText }] });
     if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
     const stopReason = result?.stopReason;
     const finishReason = mapStopReason(stopReason);
@@ -463,12 +523,21 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       maybeAutoSwitchOnLimit({ accountId: ready.accountId, bucket: ready.bucket, resetAt: quota.resetAt });
       return quotaError(ready.accountId, ready.bucket, quota.resetAt);
     }
+    let message = { role: "assistant", content: text };
+    let finalFinishReason = finishReason;
+    if (hasTools) {
+      const parsed = parseZenithToolCalls(text);
+      if (parsed.toolCalls.length > 0) {
+        message = { role: "assistant", content: parsed.text || null, tool_calls: parsed.toolCalls };
+        finalFinishReason = "tool_calls";
+      }
+    }
     return new Response(JSON.stringify({
       id: `chatcmpl-acp-${randomUUID()}`,
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model: body.model,
-      choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: finishReason }],
+      choices: [{ index: 0, message, finish_reason: finalFinishReason }],
     }), {
       status: 200,
       headers: {

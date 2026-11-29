@@ -15,6 +15,7 @@ import {
 } from "../src/services/antigravityAcp/profiles.js";
 import { setAntigravityAcpWorkerLoaderForTests } from "../src/services/antigravityAcp/workers.js";
 import { renderProviderDetailPage } from "../src/ui/pages/providers.js";
+import { renderAgyAuthChannels } from "../src/ui/pages/agyLogin.js";
 import {
   cancelAntigravityAcpLogin,
   extractAgyAuthorizationUrlForTests,
@@ -208,6 +209,9 @@ test("dashboard renders a per-account login control on the ACP provider and no G
   assert.doesNotMatch(html, /Gemini Models/);
   assert.doesNotMatch(html, /Claude &amp; GPT models/);
   assert.match(html, /↻ Refresh Models/);
+  const authChannelsHtml = renderAgyAuthChannels({ accounts: [{ id: ID, name: "primary", enabled: true, active: true, status: "ready" }] });
+  assert.doesNotMatch(authChannelsHtml, /↻ Refresh Models/);
+  assert.doesNotMatch(authChannelsHtml, /accounts\/refresh-models/);
   assert.match(html, /Auto-switch on limit/);
   assert.doesNotMatch(html, /name="auto_switch"[^>]*checked/);
   assert.match(html, new RegExp(ID));

@@ -10,7 +10,7 @@ export default {
   serialTurns: true,
   accountSource: "acp",
   queueTimeoutMs: 120000,
-  supportsTools: false,
+  supportsTools: true,
   transport: {
     format: "openai",
     baseUrl: "http://127.0.0.1/antigravity",

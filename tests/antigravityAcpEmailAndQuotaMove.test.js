@@ -265,7 +265,7 @@ test("2. Google OAuth email resolution exchanges refresh_token for userinfo emai
   }
 });
 
-test("3. AUTH CHANNELS does not render check-quota, rename form, or Tambah Akun bottom button; renders clean strip with email and ↻ Refresh Models", () => {
+test("3. AUTH CHANNELS does not render check-quota, rename form, Refresh Models button, or Tambah Akun bottom button; renders clean strip with email", () => {
   const accounts = [
     {
       id: TEST_ID,
@@ -295,9 +295,9 @@ test("3. AUTH CHANNELS does not render check-quota, rename form, or Tambah Akun 
   assert.doesNotMatch(html, /<progress/);
   assert.doesNotMatch(html, /<strong>Gemini Models<\/strong>/);
 
-  // Clean button text without brackets
-  assert.match(html, /↻ Refresh Models/);
-  assert.doesNotMatch(html, /\[↻ Refresh Models\]/);
+  // No Refresh Models button in AUTH CHANNELS (moved to Model Fleet Directory header)
+  assert.doesNotMatch(html, /↻ Refresh Models/);
+  assert.doesNotMatch(html, /accounts\/refresh-models/);
 
   // Shows email
   assert.match(html, /boss@example\.com/);

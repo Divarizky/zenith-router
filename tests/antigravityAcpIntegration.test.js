@@ -685,7 +685,7 @@ test("stream errors terminate with an OpenAI error frame and never replay", asyn
   assert.deepEqual(seen, [W1]);
 });
 
-test("unsupported tools fail before any worker starts while temperature is safely ignored", async () => {
+test("unsupported legacy function calling fails before any worker starts while temperature is safely ignored", async () => {
   await reset([TWO_PROFILES[0]]);
   let started = false;
   const createClient = async () => { started = true; return fakeClient().client; };
@@ -694,9 +694,9 @@ test("unsupported tools fail before any worker starts while temperature is safel
   assert.match(response.headers.get("x-zenith-acp-ignored-params"), /temperature/);
   assert.equal(started, true);
   started = false;
-  const toolsResponse = await executeAntigravityAcp({ body: { ...BODY, tools: [{ type: "function", function: { name: "x" } }] }, createClient });
-  assert.equal(toolsResponse.status, 400);
-  assert.match(await toolsResponse.text(), /acp_unsupported_request/);
+  const legacyResponse = await executeAntigravityAcp({ body: { ...BODY, functions: [{ name: "x" }] }, createClient });
+  assert.equal(legacyResponse.status, 400);
+  assert.match(await legacyResponse.text(), /acp_unsupported_request/);
   assert.equal(started, false);
 });
 
@@ -1133,4 +1133,166 @@ test("workerRuntimeEnv isolates D-Bus session bus on Linux", () => {
     assert.equal(env.DBUS_SESSION_BUS_ADDRESS, "disabled:");
     assert.equal(env.XDG_RUNTIME_DIR, path.join("/tmp/agy-test-home", "run"));
   }
+});
+
+function fakeToolsClient({ initialize, chunks }) {
+  const calls = [];
+  let updateListener = null;
+  const client = {
+    cwd: "/srv/zenith/workers/agy-account-1",
+    initialize: async (params) => { calls.push(["initialize", params]); return initialize(params); },
+    newSession: async (params) => { calls.push(["newSession", params]); return { sessionId: "session-1", configOptions: [{ id: "model", category: "model", type: "select", options: [{ value: "gemini-3.8-flash", name: "Flash" }] }] }; },
+    setConfigOption: async (params) => { calls.push(["setConfigOption", params]); return {}; },
+    setModel: async (params) => { calls.push(["setModel", params]); return {}; },
+    prompt: async (params) => {
+      calls.push(["prompt", params]);
+      for (const text of chunks) {
+        updateListener?.({ sessionId: "session-1", update: { sessionUpdate: "agent_message_chunk", messageId: "m1", content: { type: "text", text } } });
+      }
+      return { stopReason: "end_turn" };
+    },
+    cancel: async (params) => { calls.push(["cancel", params]); },
+    onUpdate: (callback) => { updateListener = callback; return () => { updateListener = null; }; },
+    close: async () => { calls.push(["close"]); },
+  };
+  return { client, calls };
+}
+
+test("tools bridge: passes _meta.antigravity.systemPrompt.append in session/new and parses non-streaming <zenith_tool_call>", async () => {
+  await reset([TWO_PROFILES[0]]);
+  assert.equal(getProvider("antigravity")?.supportsTools, true);
+
+  const tools = [
+    {
+      type: "function",
+      function: {
+        name: "read_file",
+        description: "Read a file",
+        parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      },
+    },
+  ];
+  const { client, calls } = fakeToolsClient({
+    initialize: async () => ({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+    }),
+    chunks: [
+      'I will inspect it.\n<zenith_tool_call>{"name":"read_file","arguments":{"path":"README.md"}}</zenith_tool_call>',
+    ],
+  });
+
+  const res = await executeAntigravityAcp({
+    body: {
+      ...BODY,
+      tools,
+      tool_choice: "auto",
+      messages: [
+        { role: "user", content: "Read README.md" },
+        { role: "assistant", content: null, tool_calls: [{ id: "call_prev", type: "function", function: { name: "read_file", arguments: '{"path":"a.txt"}' } }] },
+        { role: "tool", tool_call_id: "call_prev", name: "read_file", content: "ok" },
+      ],
+    },
+    createClient: async () => client,
+  });
+
+  assert.equal(res.status, 200);
+  const newSessionArgs = calls.find(([m]) => m === "newSession")?.[1];
+  assert.match(newSessionArgs?._meta?.antigravity?.systemPrompt?.append || "", /<zenith_tool_call>/);
+  assert.match(newSessionArgs?._meta?.antigravity?.systemPrompt?.append || "", /read_file/);
+
+  const promptArgs = calls.find(([m]) => m === "prompt")?.[1];
+  const promptText = promptArgs.prompt[0].text;
+  assert.equal(promptText.includes("You have access to the following external tools."), false, "Should not prepend to promptText when _meta.antigravity.systemPrompt.append is supported");
+  assert.match(promptText, /\[Tool Call id=call_prev name=read_file\] \{"path":"a\.txt"\}/);
+  assert.match(promptText, /\[Tool Result id=call_prev name=read_file\] ok/);
+
+  const json = await res.json();
+  assert.equal(json.choices[0].finish_reason, "tool_calls");
+  assert.equal(json.choices[0].message.content, "I will inspect it.");
+  assert.equal(json.choices[0].message.tool_calls.length, 1);
+  assert.match(json.choices[0].message.tool_calls[0].id, /^call_/);
+  assert.equal(json.choices[0].message.tool_calls[0].type, "function");
+  assert.equal(json.choices[0].message.tool_calls[0].function.name, "read_file");
+  assert.equal(json.choices[0].message.tool_calls[0].function.arguments, '{"path":"README.md"}');
+});
+
+test("tools bridge fallback: prepends systemPromptAppend to promptText when agent lacks systemPrompt.append capability", async () => {
+  await reset([TWO_PROFILES[0]]);
+  const { client, calls } = fakeToolsClient({
+    initialize: async () => ({ protocolVersion: 1 }),
+    chunks: ['<zenith_tool_call>{"name":"ping","arguments":{}}</zenith_tool_call>'],
+  });
+
+  const res = await executeAntigravityAcp({
+    body: {
+      ...BODY,
+      tools: [{ type: "function", function: { name: "ping", description: "Ping", parameters: { type: "object" } } }],
+    },
+    createClient: async () => client,
+  });
+
+  assert.equal(res.status, 200);
+  const newSessionArgs = calls.find(([m]) => m === "newSession")?.[1];
+  assert.equal(newSessionArgs?._meta, undefined);
+  const promptText = calls.find(([m]) => m === "prompt")?.[1].prompt[0].text;
+  assert.match(promptText, /<zenith_tool_call>/);
+  assert.match(promptText, /user: hello/);
+
+  const json = await res.json();
+  assert.equal(json.choices[0].finish_reason, "tool_calls");
+  assert.equal(json.choices[0].message.content, null);
+  assert.equal(json.choices[0].message.tool_calls[0].function.name, "ping");
+});
+
+test("tools bridge streaming: buffers split <zenith_tool_call> tags without leaking XML into delta.content and emits delta.tool_calls", async () => {
+  await reset([TWO_PROFILES[0]]);
+  const { client } = fakeToolsClient({
+    initialize: async () => ({
+      protocolVersion: 1,
+      agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } },
+    }),
+    chunks: [
+      "Checking 2 < 3 first. <zen",
+      "ith_tool_call>{\"name\":\"get_we",
+      "ather\",\"arguments\":{\"city\":\"Jak",
+      "arta\"}}</zenith_tool_",
+      "call> Done.",
+    ],
+  });
+
+  const res = await executeAntigravityAcp({
+    body: {
+      ...BODY,
+      stream: true,
+      tools: [{ type: "function", function: { name: "get_weather", parameters: { type: "object" } } }],
+    },
+    createClient: async () => client,
+  });
+
+  assert.equal(res.status, 200);
+  const sseText = await res.text();
+  const frames = sseText
+    .split("\n\n")
+    .map((line) => line.replace(/^data:\s*/, "").trim())
+    .filter((line) => line && line !== "[DONE]")
+    .map((line) => JSON.parse(line));
+
+  const contentText = frames
+    .map((f) => f.choices?.[0]?.delta?.content || "")
+    .join("");
+  assert.equal(contentText, "Checking 2 < 3 first.  Done.");
+  assert.equal(contentText.includes("<zenith_tool_call>"), false);
+  assert.equal(contentText.includes("</zenith_tool_call>"), false);
+
+  const toolDeltas = frames.flatMap((f) => f.choices?.[0]?.delta?.tool_calls || []);
+  assert.equal(toolDeltas.length, 1);
+  assert.equal(toolDeltas[0].index, 0);
+  assert.match(toolDeltas[0].id, /^call_/);
+  assert.equal(toolDeltas[0].type, "function");
+  assert.equal(toolDeltas[0].function.name, "get_weather");
+  assert.equal(toolDeltas[0].function.arguments, '{"city":"Jakarta"}');
+
+  const finalFrame = frames.find((f) => f.choices?.[0]?.finish_reason !== null);
+  assert.equal(finalFrame.choices[0].finish_reason, "tool_calls");
 });

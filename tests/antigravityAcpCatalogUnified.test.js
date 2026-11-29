@@ -374,3 +374,106 @@ test("getAvailableModels publishes unified models without deprecated suffix alia
   resetAntigravityAcpCatalogForTests();
   await rm(tmpDir, { recursive: true, force: true });
 });
+
+test("sessionThoughtLevels do not leak onto other models with variants, and Claude/GPT capabilities are accurate", async () => {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "acp-noleak-"));
+  const dbPath = path.join(tmpDir, "db.sqlite");
+  const rootDir = path.join(tmpDir, "accounts");
+  await mkdir(rootDir, { recursive: true });
+  await initDb(dbPath);
+  resetAntigravityAcpCatalogForTests();
+
+  const { setAntigravityAcpProvisionRootForTests } = await import("../src/services/antigravityAcp/workers.js");
+  setAntigravityAcpProvisionRootForTests(rootDir);
+
+  const { setAntigravityAcpEnabled } = await import("../src/services/antigravityAcp/profiles.js");
+  const { getAvailableModels } = await import("../src/providers/index.js");
+  const { getAntigravityAcpMergedModels } = await import("../src/services/antigravityAcp/catalog.js");
+
+  const accId = "44444444444444444444444444444444";
+  await setAntigravityAcpProfiles([{ id: accId, name: "acc1", enabled: true }]);
+  const tokenDir = path.join(rootDir, accId, "home", ".gemini", "antigravity-acp");
+  await mkdir(tokenDir, { recursive: true });
+  await writeFile(path.join(tokenDir, "acp_token.json"), "x");
+  setAntigravityAcpEnabled(true);
+
+  const session = {
+    currentModelId: "gemini-4-neon",
+    configOptions: [
+      {
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue: "gemini-4-neon",
+        options: [
+          { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+          { value: "gemini-3.1-pro", name: "Gemini 3.1 Pro" },
+          { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+          { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+          { value: "gpt-oss-120b-medium", name: "GPT OSS 120B Medium" },
+        ],
+      },
+      {
+        id: "thought_level",
+        category: "thought_level",
+        currentValue: "high",
+        options: [{ value: "minimal" }, { value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }],
+      },
+    ],
+    models: {
+      availableModels: [
+        { modelId: "gemini-3.1-pro-low" },
+        { modelId: "gemini-3.1-pro-high" },
+      ],
+    },
+  };
+
+  // 1. Without perModelThinking: xhigh must NOT leak onto gemini-3.1-pro, and claude stays null (unprobed -> reasoning: true from PATTERN_CAPABILITIES)
+  recordAntigravityAcpAccountCatalog(accId, session);
+  const unprobed = getAntigravityAcpAccountCatalog(accId);
+  const unprobedById = Object.fromEntries(unprobed.models.map((m) => [m.id, m]));
+  assert.deepEqual(unprobedById["gemini-4-neon"].thinkingLevels, ["minimal", "low", "medium", "high", "xhigh"]);
+  assert.deepEqual(unprobedById["gemini-3.1-pro"].thinkingLevels, ["low", "high"]);
+  assert.equal(unprobedById["claude-sonnet-5-5"].thinkingLevels, null);
+
+  // Merged catalog preserves null for unknown thinkingLevels
+  const mergedBefore = getAntigravityAcpMergedModels(() => true);
+  assert.equal(mergedBefore.find((m) => m.id === "claude-sonnet-5-5")?.thinkingLevels, null);
+
+  // /v1/models does NOT set reasoning: false for unprobed claude-sonnet-5-5
+  let models = getAvailableModels({ all: true }).filter((m) => m.owned_by === "antigravity");
+  assert.equal(models.find((m) => m.root === "claude-sonnet-5-5")?.capabilities?.reasoning, true);
+  assert.equal(models.find((m) => m.root === "claude-sonnet-5-5")?.capabilities?.tools, true);
+
+  // 2. With perModelThinking probe: exact levels recorded and preserved even across subsequent session records
+  const perModelThinking = new Map([
+    ["gemini-4-neon", { levels: ["minimal", "low", "medium", "high", "xhigh"], defaultLevel: "high" }],
+    ["gemini-3.1-pro", { levels: ["low", "high"], defaultLevel: "low" }],
+    ["claude-sonnet-5-5", { levels: ["low", "medium", "high"], defaultLevel: "medium" }],
+    ["claude-opus-5-5", { levels: ["low", "medium", "high"], defaultLevel: "medium" }],
+    ["gpt-oss-120b-medium", null],
+  ]);
+  recordAntigravityAcpAccountCatalog(accId, session, { source: "quota", perModelThinking });
+  // Simulate a subsequent chat session recording without perModelThinking
+  recordAntigravityAcpAccountCatalog(accId, session, { source: "login" });
+
+  models = getAvailableModels({ all: true }).filter((m) => m.owned_by === "antigravity");
+  const claudeSonnet = models.find((m) => m.root === "claude-sonnet-5-5");
+  const claudeOpus = models.find((m) => m.root === "claude-opus-5-5");
+  const gptOss = models.find((m) => m.root === "gpt-oss-120b-medium");
+  const geminiPro = models.find((m) => m.root === "gemini-3.1-pro");
+
+  assert.deepEqual(claudeSonnet?.thinking_levels, ["low", "medium", "high"]);
+  assert.equal(claudeSonnet?.capabilities?.reasoning, true);
+  assert.deepEqual(claudeOpus?.thinking_levels, ["low", "medium", "high"]);
+  assert.equal(claudeOpus?.capabilities?.reasoning, true);
+  assert.equal(gptOss?.thinking_levels, undefined);
+  assert.equal(gptOss?.capabilities?.reasoning, false);
+  assert.deepEqual(geminiPro?.thinking_levels, ["low", "high"]);
+
+  setAntigravityAcpEnabled(false);
+  setAntigravityAcpProvisionRootForTests(null);
+  resetAntigravityAcpCatalogForTests();
+  await rm(tmpDir, { recursive: true, force: true });
+});

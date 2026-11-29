@@ -440,3 +440,107 @@ test("k. mode: 'models' skips /usage prompt and records catalog", async () => {
   assert.equal(cat.models[0].id, "claude-sonnet-4-6");
   unregisterPendingAntigravityAcpAccount(accId);
 });
+
+test("l. per-model setConfigOption probe records exact thinkingLevels per model, restores currentModelId, and tolerates single-model errors", async () => {
+  const { getAntigravityAcpAccountCatalog, resetAntigravityAcpCatalogForTests } = await import("../src/services/antigravityAcp/catalog.js");
+  const { registerPendingAntigravityAcpAccount, unregisterPendingAntigravityAcpAccount } = await import("../src/services/antigravityAcp/workers.js");
+  resetAntigravityAcpCatalogForTests();
+
+  const accId = "cccccccccccccccccccccccccccccccc";
+  registerPendingAntigravityAcpAccount(accId);
+
+  const setCalls = [];
+  const createClient = async () => ({
+    cwd: "/tmp",
+    initialize: async () => ({ protocolVersion: 1 }),
+    newSession: async () => ({
+      sessionId: "s-probe-all",
+      currentModelId: "gemini-4-neon",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          type: "select",
+          currentValue: "gemini-4-neon",
+          options: [
+            { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+            { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+            { value: "gpt-oss-120b-medium", name: "GPT OSS 120B Medium" },
+            { value: "broken-model", name: "Broken Model" },
+          ],
+        },
+        {
+          id: "thought_level",
+          category: "thought_level",
+          type: "select",
+          currentValue: "high",
+          options: [{ value: "minimal" }, { value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }],
+        },
+      ],
+    }),
+    setConfigOption: async (params) => {
+      setCalls.push(params);
+      if (params.value === "broken-model") {
+        throw Object.assign(new Error("Invalid params"), { code: -32602 });
+      }
+      if (params.value === "gemini-4-neon") {
+        return {
+          configOptions: [
+            { id: "model", category: "model", currentValue: "gemini-4-neon" },
+            {
+              id: "thought_level",
+              category: "thought_level",
+              currentValue: "high",
+              options: [{ value: "minimal" }, { value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }],
+            },
+          ],
+        };
+      }
+      if (params.value === "claude-sonnet-5-5" || params.value === "claude-opus-5-5") {
+        return {
+          configOptions: [
+            { id: "model", category: "model", currentValue: params.value },
+            {
+              id: "thought_level",
+              category: "thought_level",
+              currentValue: "medium",
+              options: [{ value: "low" }, { value: "medium" }, { value: "high" }],
+            },
+          ],
+        };
+      }
+      return {
+        configOptions: [
+          { id: "model", category: "model", currentValue: params.value },
+        ],
+      };
+    },
+    close: async () => {},
+  });
+
+  const res = await inspectAntigravityAcpAccountQuota(accId, { createClient, mode: "models", force: true });
+  assert.equal(res.status, "ready");
+
+  // Restored original currentModelId at the end
+  assert.equal(setCalls[setCalls.length - 1].value, "gemini-4-neon");
+
+  const cat = getAntigravityAcpAccountCatalog(accId);
+  const byId = Object.fromEntries(cat.models.map((m) => [m.id, m]));
+  assert.deepEqual(byId["gemini-4-neon"].thinkingLevels, ["minimal", "low", "medium", "high", "xhigh"]);
+  assert.equal(byId["gemini-4-neon"].defaultLevel, "high");
+  assert.equal(byId["gemini-4-neon"].levelsSource, "probe");
+
+  assert.deepEqual(byId["claude-sonnet-5-5"].thinkingLevels, ["low", "medium", "high"]);
+  assert.equal(byId["claude-sonnet-5-5"].defaultLevel, "medium");
+  assert.equal(byId["claude-sonnet-5-5"].levelsSource, "probe");
+
+  assert.deepEqual(byId["claude-opus-5-5"].thinkingLevels, ["low", "medium", "high"]);
+  assert.equal(byId["claude-opus-5-5"].levelsSource, "probe");
+
+  assert.deepEqual(byId["gpt-oss-120b-medium"].thinkingLevels, []);
+  assert.equal(byId["gpt-oss-120b-medium"].defaultLevel, null);
+  assert.equal(byId["gpt-oss-120b-medium"].levelsSource, "probe");
+
+  unregisterPendingAntigravityAcpAccount(accId);
+});

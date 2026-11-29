@@ -4,7 +4,7 @@ import path from "node:path";
 import http from "node:http";
 import os from "node:os";
 import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
-import { recordAntigravityAcpAccountCatalog } from "./catalog.js";
+import { recordAntigravityAcpAccountCatalog, probeSessionPerModelThinking } from "./catalog.js";
 import { openAcpSession } from "./session.js";
 import { getActiveAntigravityAcpAccountId, setActiveAntigravityAcpAccount } from "./policy.js";
 import { inspectAntigravityAcpAccountQuota } from "./quota.js";
@@ -499,7 +499,10 @@ async function verifyWorker(record) {
     }
     const session = await withinDeadline(openAcpSession(client, { signal: controller.signal }));
     const ok = typeof session?.sessionId === "string" && session.sessionId.length > 0;
-    if (ok && record.accountId) recordAntigravityAcpAccountCatalog(record.accountId, session);
+    if (ok && record.accountId) {
+      const perModelThinking = await withinDeadline(probeSessionPerModelThinking(client, session, { signal: controller.signal })).catch(() => null);
+      recordAntigravityAcpAccountCatalog(record.accountId, session, { perModelThinking });
+    }
     return ok;
   } catch {
     return false;

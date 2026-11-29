@@ -210,8 +210,17 @@ export function getProviderModels(p) {
   };
 
   if (p.id === "antigravity" || p.id === "antigravity-acp" || p.accountSource === "acp") {
-    return listAntigravityAcpModels().map((m) =>
-      withCaps(
+    return listAntigravityAcpModels().map((m) => {
+      const storedCaps = {
+        bucket: m.bucket || null,
+        availability: m.availability || null,
+      };
+      if (Array.isArray(m.thinkingLevels)) {
+        storedCaps.reasoning = m.thinkingLevels.length > 0;
+        storedCaps.thinking_levels = m.thinkingLevels;
+        storedCaps.default_thinking_level = m.defaultLevel || null;
+      }
+      return withCaps(
         {
           id: m.id,
           name: m.name,
@@ -220,9 +229,9 @@ export function getProviderModels(p) {
           thinkingLevels: m.thinkingLevels,
           defaultLevel: m.defaultLevel,
         },
-        { reasoning: Array.isArray(m.thinkingLevels) && m.thinkingLevels.length > 0, thinking_levels: m.thinkingLevels || [], default_thinking_level: m.defaultLevel || null, bucket: m.bucket || null, availability: m.availability || null }
-      )
-    );
+        storedCaps
+      );
+    });
   }
 
   const retired = p.catalogRefresh ? new Set(listRetiredModels(p.id).map((m) => m.model_id)) : new Set();

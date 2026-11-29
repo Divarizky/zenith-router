@@ -62,6 +62,79 @@ function stripDisplayNameSuffix(name) {
 }
 
 /**
+ * Extracts normalized thought_level / thinking_level options and default from ACP configOptions.
+ */
+export function extractThoughtConfigInfo(configOptions) {
+  if (!Array.isArray(configOptions)) return null;
+  const thoughtOption = configOptions.find(
+    (o) => o && (o.category === "thought_level" || o.category === "thinking_level" || o.id === "thought_level" || o.id === "thinking_level")
+  );
+  if (!thoughtOption || !Array.isArray(thoughtOption.options)) return null;
+  const rawLevels = flattenSelectOptions(thoughtOption.options)
+    .map((o) => cleanText(o?.value ?? o?.id))
+    .filter((v) => v && LEVEL_ORDER.includes(v.toLowerCase()))
+    .map((v) => v.toLowerCase());
+  const levels = sortLevels(rawLevels);
+  if (!levels.length) return null;
+  const rawDefault = cleanText(thoughtOption.currentValue)?.toLowerCase() || null;
+  const defaultLevel = rawDefault && levels.includes(rawDefault) ? rawDefault : null;
+  return { levels, defaultLevel };
+}
+
+/**
+ * Probes per-model thought_level configOptions inside an open ACP session by
+ * switching through each model in `modelOpt.options`, then restoring the original model.
+ */
+export async function probeSessionPerModelThinking(client, session, { signal } = {}) {
+  if (typeof client?.setConfigOption !== "function" || !session?.sessionId || !Array.isArray(session.configOptions)) {
+    return null;
+  }
+  const modelOpt = session.configOptions.find(
+    (o) => o && o.category === "model" && o.type === "select" && cleanText(o.id)
+  );
+  if (!modelOpt) return null;
+  const modelIds = [...new Set(
+    flattenSelectOptions(modelOpt.options)
+      .map((opt) => cleanText(opt?.value) || cleanText(opt?.id) || cleanText(opt?.modelId))
+      .filter(Boolean)
+  )];
+  if (!modelIds.length) return null;
+
+  const originalModelId = cleanText(session.currentModelId) || cleanText(modelOpt.currentValue) || null;
+  const perModelThinking = new Map();
+  let lastSetModelId = originalModelId;
+
+  for (const modelId of modelIds) {
+    if (signal?.aborted) break;
+    try {
+      const res = await client.setConfigOption({
+        sessionId: session.sessionId,
+        configId: modelOpt.id,
+        value: modelId,
+      });
+      lastSetModelId = modelId;
+      if (Array.isArray(res?.configOptions)) {
+        perModelThinking.set(modelId, extractThoughtConfigInfo(res.configOptions));
+      }
+    } catch {
+      // One model rejecting setConfigOption must not abort probing the remaining models.
+    }
+  }
+
+  if (originalModelId && lastSetModelId !== originalModelId && !signal?.aborted) {
+    try {
+      await client.setConfigOption({
+        sessionId: session.sessionId,
+        configId: modelOpt.id,
+        value: originalModelId,
+      });
+    } catch {}
+  }
+
+  return perModelThinking.size > 0 ? perModelThinking : null;
+}
+
+/**
  * Pure function: normalizes session data into a unified v2 model catalog schema.
  * - 1 entry per base model
  * - thinkingLevels, defaultLevel, variants
@@ -69,7 +142,7 @@ function stripDisplayNameSuffix(name) {
  */
 export function normalizeSessionModelCatalog(
   session,
-  { existingCatalog = null, syncSource = "login", syncedAt = Date.now(), groupMap = null } = {}
+  { existingCatalog = null, syncSource = "login", syncedAt = Date.now(), groupMap = null, perModelThinking = null } = {}
 ) {
   if (!session || typeof session !== "object") return null;
 
@@ -200,31 +273,59 @@ export function normalizeSessionModelCatalog(
   const models = [];
   for (const [baseId, group] of baseGroups) {
     const existing = existingMap.get(baseId);
+    const isActiveModel = currentModelId ? currentModelId === baseId : baseGroups.size === 1;
+    const hasProbedEntry = perModelThinking instanceof Map && perModelThinking.has(baseId);
     let levelsSource = null;
     const combinedLevels = new Set(group.levels);
+    let probedDefaultLevel = null;
 
-    if (group.levels.size > 0) {
-      levelsSource = "variants";
-    }
+    if (hasProbedEntry) {
+      const probed = perModelThinking.get(baseId);
+      combinedLevels.clear();
+      if (probed && Array.isArray(probed.levels)) {
+        for (const l of probed.levels) combinedLevels.add(l);
+      }
+      probedDefaultLevel = probed?.defaultLevel || null;
+      levelsSource = "probe";
+    } else {
+      if (group.levels.size > 0) {
+        levelsSource = "variants";
+      }
 
-    // Apply session thought levels to currentModel or models with variants
-    if (sessionThoughtLevels.length > 0 && (currentModelId === baseId || group.levels.size > 0)) {
-      for (const l of sessionThoughtLevels) combinedLevels.add(l);
-      levelsSource = "config_option";
-    }
+      // Apply session thought levels only to the active model (never leak onto other models)
+      if (sessionThoughtLevels.length > 0 && isActiveModel) {
+        for (const l of sessionThoughtLevels) combinedLevels.add(l);
+        levelsSource = "config_option";
+      }
 
-    // Merge learned levels from existing catalog if preserved
-    if (existing?.levelsSource === "learned" && Array.isArray(existing.thinkingLevels)) {
-      for (const l of existing.thinkingLevels) combinedLevels.add(l);
-      levelsSource = "learned";
+      // Preserve probed or learned levels from existing catalog when no fresh perModelThinking probe ran
+      if (existing?.levelsSource === "probe" && Array.isArray(existing.thinkingLevels) && (!isActiveModel || sessionThoughtLevels.length === 0)) {
+        combinedLevels.clear();
+        for (const l of existing.thinkingLevels) combinedLevels.add(l);
+        levelsSource = "probe";
+      } else if (existing?.levelsSource === "learned" && Array.isArray(existing.thinkingLevels)) {
+        for (const l of existing.thinkingLevels) combinedLevels.add(l);
+        levelsSource = "learned";
+      }
     }
 
     const thinkingLevels = sortLevels([...combinedLevels]);
-    const unknownThinking = thinkingLevels.length === 0 && baseId !== currentModelId && !existing?.levelsSource && /^(claude|gpt|o[1-9]|o[0-9])/i.test(baseId);
+    const unknownThinking =
+      !hasProbedEntry &&
+      existing?.levelsSource !== "probe" &&
+      existing?.levelsSource !== "learned" &&
+      thinkingLevels.length === 0 &&
+      baseId !== currentModelId &&
+      !existing?.levelsSource &&
+      /^(claude|gpt|o[1-9]|o[0-9])/i.test(baseId);
 
     let defaultLevel = null;
     if (thinkingLevels.length > 0) {
-      if (thoughtOption?.currentValue && thinkingLevels.includes(thoughtOption.currentValue.toLowerCase())) {
+      if (hasProbedEntry && probedDefaultLevel && thinkingLevels.includes(probedDefaultLevel)) {
+        defaultLevel = probedDefaultLevel;
+      } else if (!hasProbedEntry && existing?.levelsSource === "probe" && existing.defaultLevel && thinkingLevels.includes(existing.defaultLevel)) {
+        defaultLevel = existing.defaultLevel;
+      } else if (isActiveModel && thoughtOption?.currentValue && thinkingLevels.includes(thoughtOption.currentValue.toLowerCase())) {
         defaultLevel = thoughtOption.currentValue.toLowerCase();
       } else if (existing?.defaultLevel && thinkingLevels.includes(existing.defaultLevel)) {
         defaultLevel = existing.defaultLevel;
@@ -346,13 +447,14 @@ function prune() {
 }
 
 /** Stores the catalog seen in a fresh session for one account; replaces the previous one. */
-export function recordAntigravityAcpAccountCatalog(accountId, session, { source = "login", groupMap = null } = {}) {
+export function recordAntigravityAcpAccountCatalog(accountId, session, { source = "login", groupMap = null, perModelThinking = null } = {}) {
   const existing = getAntigravityAcpAccountCatalog(accountId);
   const parsed = normalizeSessionModelCatalog(session, {
     existingCatalog: existing,
     syncSource: source,
     syncedAt: Date.now(),
     groupMap,
+    perModelThinking,
   });
 
   if (!parsed) {
@@ -501,13 +603,17 @@ export function getAntigravityAcpMergedModels(isAccountUsable = () => true) {
       if (!mergedMap.has(m.id)) {
         mergedMap.set(m.id, {
           ...m,
-          thinkingLevels: [...(m.thinkingLevels || [])],
+          thinkingLevels: m.thinkingLevels === null ? null : [...(m.thinkingLevels || [])],
           variants: m.variants ? { ...m.variants } : null,
         });
       } else {
         const cur = mergedMap.get(m.id);
-        const combined = sortLevels([...(cur.thinkingLevels || []), ...(m.thinkingLevels || [])]);
-        cur.thinkingLevels = combined;
+        if (cur.thinkingLevels === null && m.thinkingLevels === null) {
+          cur.thinkingLevels = null;
+        } else {
+          const combined = sortLevels([...(cur.thinkingLevels || []), ...(m.thinkingLevels || [])]);
+          cur.thinkingLevels = combined;
+        }
         if (m.variants) {
           cur.variants = { ...(cur.variants || {}), ...m.variants };
         }

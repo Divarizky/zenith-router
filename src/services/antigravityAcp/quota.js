@@ -3,7 +3,7 @@ import { createAntigravityAcpClient } from "./client.js";
 import { createAntigravityAcpTransport } from "./transport.js";
 import { markAntigravityAcpAccountLimited } from "./profiles.js";
 import { parseGroupModelsNote, normalizeGroupKey } from "./buckets.js";
-import { recordAntigravityAcpAccountCatalog } from "./catalog.js";
+import { recordAntigravityAcpAccountCatalog, probeSessionPerModelThinking } from "./catalog.js";
 import { openAcpSession } from "./session.js";
 
 // Port of Troupe's antigravity_quota_message: the agent reports an exhausted quota as plain text.
@@ -286,13 +286,21 @@ export async function inspectAntigravityAcpAccountQuota(
         return { status: "unknown", reason: "timeout", resetAt: null, checkedAt: Date.now() };
       }
 
+      const sessionText = typeof session?.message === "string" ? session.message : "";
+      const parsedSession = parseAntigravityQuotaMessage(sessionText);
+      const perModelThinking = parsedSession
+        ? null
+        : await probeSessionPerModelThinking(client, session, { signal: controller.signal });
+      if (timedOut || controller.signal.aborted) {
+        return { status: "unknown", reason: "timeout", resetAt: null, checkedAt: Date.now() };
+      }
+
       // Always record catalog on fresh session
       recordAntigravityAcpAccountCatalog(accountId, session, {
         source: mode === "models" ? "refresh" : "quota",
+        perModelThinking,
       });
 
-      const sessionText = typeof session?.message === "string" ? session.message : "";
-      const parsedSession = parseAntigravityQuotaMessage(sessionText);
       if (parsedSession) {
         markAntigravityAcpAccountLimited(accountId, parsedSession.resetAt, null);
         const result = { status: "limited", resetAt: parsedSession.resetAt, checkedAt: Date.now() };
@@ -348,6 +356,7 @@ export async function inspectAntigravityAcpAccountQuota(
           recordAntigravityAcpAccountCatalog(accountId, session, {
             source: "quota",
             groupMap: groupModels,
+            perModelThinking,
           });
 
           const quotas = {};

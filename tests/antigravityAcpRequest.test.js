@@ -13,12 +13,19 @@ test("normalizes supported roles, text parts, reasoning and safe ignored fields"
       { role: "developer", content: "guide", name: "ignored" },
       { role: "user", content: [{ type: "text", text: "one" }, { type: "input_text", text: "two" }] },
     ],
-  }), { ok: true, promptText: "system: guide\n\nuser: one\ntwo", ignoredParams: ["temperature"] });
+  }), {
+    ok: true,
+    promptText: "system: guide\n\nuser: one\ntwo",
+    ignoredParams: ["temperature"],
+    hasTools: false,
+    systemPromptAppend: "",
+  });
 });
 
 test("rejects unsupported request options and multimodal content with distinct codes", () => {
   for (const body of [
     { ...base, tools: [{ type: "function" }] },
+    { ...base, tools: [{ type: "function", function: { name: "ping" } }], tool_choice: { type: "function", function: { name: "missing" } } },
     { ...base, n: 2 },
     { ...base, response_format: { type: "json_object" } },
     { ...base, messages: [{ role: "tool", content: "x" }] },
@@ -33,4 +40,50 @@ test("skips empty messages, permits text-only OpenAI options, and enforces promp
   assert.equal(accepted.ok, true);
   assert.deepEqual(accepted.ignoredParams, ["n", "logprobs", "response_format", "modalities"]);
   assert.equal(normalizeAcpChatRequest({ ...base, messages: [{ role: "user", content: "x".repeat(2 * 1024 * 1024 + 1) }] }).code, "acp_unsupported_request");
+});
+
+test("accepts OpenAI tools, tool_choice, parallel_tool_calls, and serializes assistant tool_calls and tool results", () => {
+  const tools = [
+    {
+      type: "function",
+      function: {
+        name: "get_weather",
+        description: "Get weather for a city",
+        parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+      },
+    },
+  ];
+  const res = normalizeAcpChatRequest({
+    model: "agy/gemini-4-neon",
+    tools,
+    tool_choice: { type: "function", function: { name: "get_weather" } },
+    parallel_tool_calls: false,
+    messages: [
+      { role: "user", content: "Weather in Jakarta?" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [{ id: "call_1", type: "function", function: { name: "get_weather", arguments: '{"city":"Jakarta"}' } }],
+      },
+      { role: "tool", tool_call_id: "call_1", name: "get_weather", content: '{"tempC":31}' },
+    ],
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.hasTools, true);
+  assert.deepEqual(res.ignoredParams, []);
+  assert.match(res.systemPromptAppend, /<zenith_tool_call>/);
+  assert.match(res.systemPromptAppend, /get_weather/);
+  assert.match(res.systemPromptAppend, /FORCED/);
+  assert.match(res.systemPromptAppend, /At most one|at most one/i);
+  assert.match(res.promptText, /assistant: \[Tool Call id=call_1 name=get_weather\] \{"city":"Jakarta"\}/);
+  assert.match(res.promptText, /\[Tool Result id=call_1 name=get_weather\] \{"tempC":31\}/);
+
+  const disabledTools = normalizeAcpChatRequest({
+    ...base,
+    tools,
+    tool_choice: "none",
+  });
+  assert.equal(disabledTools.ok, true);
+  assert.equal(disabledTools.hasTools, false);
+  assert.equal(disabledTools.systemPromptAppend, "");
 });

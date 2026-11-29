@@ -4,7 +4,35 @@ import { requireResolvedProxy } from "./proxyPools.js";
 import { discoverKiroProfiles } from "./oauth/providers.js";
 
 const discoveryInFlight = new Map();
-const optionalDiscoveryCache = new Set();
+const optionalDiscoveryCache = new Map();
+
+export const KIRO_DEFAULT_PROFILE_ARNS = Object.freeze({
+  "builder-id": "arn:aws:codewhisperer:us-east-1:638616132270:profile/AAAACCCCXXXX",
+  social: "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK",
+});
+
+export function resolveDefaultKiroProfileArn(authMethod) {
+  const normalized = String(authMethod || "").toLowerCase();
+  if (normalized === "builder-id") return KIRO_DEFAULT_PROFILE_ARNS["builder-id"];
+  if (["social", "google", "github"].includes(normalized)) return KIRO_DEFAULT_PROFILE_ARNS.social;
+  return null;
+}
+
+function isPersonalOrKey(connection, authMethod) {
+  return ["builder-id", "social", "google", "github", "api_key"].includes(authMethod)
+    || connection.auth_type === "apikey";
+}
+
+function optionalResult(connection, fallbackArn = null) {
+  return {
+    ok: true,
+    connection: fallbackArn
+      ? { ...connection, credentials: { ...(connection.credentials || {}), profile_arn: fallbackArn } }
+      : connection,
+    profileArn: fallbackArn,
+    optional: true,
+  };
+}
 
 function profileArnFrom(connection) {
   const value = connection?.credentials?.profile_arn || connection?.credentials?.profileArn;
@@ -83,10 +111,15 @@ export async function ensureKiroProfileArn(connection, { proxyUrl } = {}) {
     }
     const tokenIdentity = identityOf(token);
     const authMethod = String(current.credentials?.auth_method || current.credentials?.authMethod || "").toLowerCase();
-    const isPersonalOrKey = authMethod === "builder-id" || authMethod === "api_key" || current.auth_type === "apikey";
+    const isPersonal = isPersonalOrKey(current, authMethod);
     const optionalKey = `${current.id}:${tokenIdentity}`;
-    if (isPersonalOrKey && (current.credentials?.profile_optional || optionalDiscoveryCache.has(optionalKey))) {
-      return { ok: true, connection: current, profileArn: null, optional: true };
+    if (isPersonal && optionalDiscoveryCache.has(optionalKey)) {
+      return optionalResult(current, optionalDiscoveryCache.get(optionalKey));
+    }
+    if (isPersonal && current.credentials?.profile_optional) {
+      const fallbackArn = resolveDefaultKiroProfileArn(authMethod);
+      optionalDiscoveryCache.set(optionalKey, fallbackArn);
+      return optionalResult(current, fallbackArn);
     }
     const result = await sharedDiscovery(current, token, resolvedProxy);
     const latest = getConnectionById(current.id);
@@ -104,10 +137,10 @@ export async function ensureKiroProfileArn(connection, { proxyUrl } = {}) {
     if (latestCached) return { ok: true, connection: latest, profileArn: latestCached, cached: true };
     if (!result.ok) {
       const latestAuthMethod = String(latest.credentials?.auth_method || latest.credentials?.authMethod || "").toLowerCase();
-      const latestIsPersonalOrKey = latestAuthMethod === "builder-id" || latestAuthMethod === "api_key" || latest.auth_type === "apikey";
-      if (latestIsPersonalOrKey && (result.reason === "empty" || (result.reason === "http" && result.status === 403))) {
-        optionalDiscoveryCache.add(`${latest.id}:${tokenIdentity}`);
-        return { ok: true, connection: latest, profileArn: null, optional: true };
+      if (isPersonalOrKey(latest, latestAuthMethod) && (result.reason === "empty" || (result.reason === "http" && result.status === 403))) {
+        const fallbackArn = resolveDefaultKiroProfileArn(latestAuthMethod);
+        optionalDiscoveryCache.set(`${latest.id}:${tokenIdentity}`, fallbackArn);
+        return optionalResult(latest, fallbackArn);
       }
       return failure(result.reason || "failed");
     }

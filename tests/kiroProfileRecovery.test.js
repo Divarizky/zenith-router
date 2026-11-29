@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { addConnection, getConnectionById, initDb, updateConnection } from "../src/db/index.js";
 import kiroProvider from "../src/providers/registry/kiro.js";
 import { executeWithFallback } from "../src/services/fallback.js";
-import { ensureKiroProfileArn, resetKiroProfileDiscoveryForTests } from "../src/services/kiroProfile.js";
+import { ensureKiroProfileArn, KIRO_DEFAULT_PROFILE_ARNS, resetKiroProfileDiscoveryForTests } from "../src/services/kiroProfile.js";
 import { setKiroProfileFetch, setOAuthFetch } from "../src/services/oauth/providers.js";
 
 const ARN_A = "arn:aws:codewhisperer:us-east-1:111111111111:profile/account-a";
@@ -81,7 +81,7 @@ test("discovers account ARN, persists it, overrides client input, and caches it"
   assert.equal(discoveryCalls, 1);
 });
 
-test("Builder ID accepts 403 profile discovery, caches optional status, and strips client profileArn", async (t) => {
+test("Builder ID uses shared default profile after 403 discovery and negative-caches it", async (t) => {
   setup(t);
   let discoveryCalls = 0;
   setKiroProfileFetch(async () => {
@@ -99,13 +99,58 @@ test("Builder ID accepts 403 profile discovery, caches optional status, and stri
   const first = await executeKiro(connection, firstCalls);
   assert.equal(first.ok, true);
   assert.equal(firstCalls.length, 1);
-  assert.equal(Object.hasOwn(firstCalls[0], "profileArn"), false);
+  assert.equal(firstCalls[0].profileArn, KIRO_DEFAULT_PROFILE_ARNS["builder-id"]);
   assert.equal(discoveryCalls, 1);
+  assert.equal(getConnectionById(connection.id).credentials.profile_arn, undefined);
 
   const secondCalls = [];
   const second = await executeKiro(connection, secondCalls);
   assert.equal(second.ok, true);
-  assert.equal(Object.hasOwn(secondCalls[0], "profileArn"), false);
+  assert.equal(secondCalls[0].profileArn, KIRO_DEFAULT_PROFILE_ARNS["builder-id"]);
+  assert.equal(discoveryCalls, 1);
+});
+
+test("social auth methods use the shared default after 403 discovery", async (t) => {
+  setup(t);
+  for (const authMethod of ["social", "google", "github"]) {
+    resetKiroProfileDiscoveryForTests();
+    let discoveryCalls = 0;
+    setKiroProfileFetch(async () => {
+      discoveryCalls += 1;
+      return new Response("forbidden", { status: 403 });
+    });
+    const connection = addConnection({
+      provider: "kiro",
+      name: `Social ${authMethod}`,
+      auth_type: "oauth",
+      credentials: { access_token: "token-social", auth_method: authMethod },
+    });
+    const calls = [];
+    const result = await executeKiro(connection, calls);
+    assert.equal(result.ok, true);
+    assert.equal(calls[0].profileArn, KIRO_DEFAULT_PROFILE_ARNS.social);
+    assert.equal(discoveryCalls, 1);
+    assert.equal(getConnectionById(connection.id).credentials.profile_arn, undefined);
+  }
+});
+
+test("api_key 403 discovery remains optional without a profile ARN", async (t) => {
+  setup(t);
+  let discoveryCalls = 0;
+  setKiroProfileFetch(async () => {
+    discoveryCalls += 1;
+    return new Response("forbidden", { status: 403 });
+  });
+  const connection = addConnection({
+    provider: "kiro",
+    name: "API key",
+    auth_type: "apikey",
+    credentials: { access_token: "token-api-key", auth_method: "api_key" },
+  });
+  const calls = [];
+  const result = await executeKiro(connection, calls);
+  assert.equal(result.ok, true);
+  assert.equal(Object.hasOwn(calls[0], "profileArn"), false);
   assert.equal(discoveryCalls, 1);
 });
 

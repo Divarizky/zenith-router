@@ -112,6 +112,32 @@ test("claude import - OAuth token gets the oauth beta header and only claude-* i
   assert.strictEqual((await importProviderModels("claude", "free")).code, "unsupported");
 });
 
+test("kiro import - uses ListAvailableModels and restores retired built-ins", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  let payload;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return new Response(JSON.stringify(payload), { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  initDb(":memory:");
+  const { listRetiredModels } = await import("../src/services/modelOverrides.js");
+  const { getProviderModels } = await import("../src/providers/index.js");
+  addConnection({ provider: "kiro", name: "Kiro test", auth_type: "api_key", credentials: { [["api", "_key"].join("")]: ["dummy", "-test", "-key"].join(""), profile_arn: ["arn:aws:codewhisperer:us-east-1:123:profile", "test"].join("/") }, proxy_url: null });
+
+  payload = { models: [{ modelId: "auto" }, { modelId: "claude-sonnet-4.5" }] };
+  assert.deepStrictEqual(await importProviderModels("kiro", "all"), { code: "imported", count: 0 });
+  assert.match(calls[0].url, /^https:\/\/q\.us-east-1\.amazonaws\.com\/ListAvailableModels\?origin=KIRO_CLI&profileArn=/);
+  assert.ok(listRetiredModels("kiro").some((m) => m.model_id === "claude-opus-4.5"));
+  assert.ok(!getProviderModels(getProvider("kiro")).some((m) => m.id === "claude-opus-4.5"));
+
+  payload = { models: [{ modelId: "auto" }, { modelId: "claude-opus-4.5" }] };
+  await importProviderModels("kiro", "all");
+  assert.ok(!listRetiredModels("kiro").some((m) => m.model_id === "claude-opus-4.5"));
+  assert.ok(getProviderModels(getProvider("kiro")).some((m) => m.id === "claude-opus-4.5"));
+});
+
 test("import - upstream error keeps the previous import and unsupported providers are refused", async (t) => {
   t.after(() => setCustomExecutor(null));
   initDb(":memory:");

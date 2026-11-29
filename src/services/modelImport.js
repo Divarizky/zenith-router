@@ -7,7 +7,7 @@ import { parseOpencodeCatalogFreeModels } from "./opencodeDiscovery.js";
 import { OPENCODE_CATALOG_URL } from "./opencodeCatalog.js";
 import { ensureKiroProfileArn } from "./kiroProfile.js";
 import { buildKiroIdentityHeaders } from "./kiroIdentity.js";
-import { refreshOAuthToken } from "./tokenRefresh.js";
+import { needsTokenRefresh, refreshOAuthToken } from "./tokenRefresh.js";
 
 const IMPORT_TIMEOUT_MS = 20000;
 
@@ -282,7 +282,7 @@ const IMPORTERS = {
     fetch: async (connection) => {
       if (!connection) return { ok: false, code: "no_account" };
       let current = connection;
-      if (current.auth_type === "oauth") {
+      if (current.auth_type === "oauth" && needsTokenRefresh(current)) {
         try {
           current = await refreshOAuthToken(current) || current;
         } catch {
@@ -303,7 +303,7 @@ const IMPORTERS = {
       url.searchParams.set("origin", "KIRO_CLI");
       if (profile.profileArn) url.searchParams.set("profileArn", profile.profileArn);
       const token = credentials.credentials?.access_token || credentials.credentials?.api_key || "";
-      const res = await getExecutor("kiro").execute({
+      const res = await new BaseExecutor().execute({
         url: url.toString(),
         method: "GET",
         headers: {

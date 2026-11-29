@@ -81,6 +81,56 @@ test("discovers account ARN, persists it, overrides client input, and caches it"
   assert.equal(discoveryCalls, 1);
 });
 
+test("Builder ID accepts 403 profile discovery, caches optional status, and strips client profileArn", async (t) => {
+  setup(t);
+  let discoveryCalls = 0;
+  setKiroProfileFetch(async () => {
+    discoveryCalls += 1;
+    return new Response(JSON.stringify({ message: "User is not authorized to access this feature." }), { status: 403 });
+  });
+  const connection = addConnection({
+    provider: "kiro",
+    name: "Builder ID",
+    auth_type: "oauth",
+    credentials: { access_token: "[REDACTED:credential_assignment]", auth_method: "builder-id" },
+  });
+
+  const firstCalls = [];
+  const first = await executeKiro(connection, firstCalls);
+  assert.equal(first.ok, true);
+  assert.equal(firstCalls.length, 1);
+  assert.equal(Object.hasOwn(firstCalls[0], "profileArn"), false);
+  assert.equal(discoveryCalls, 1);
+
+  const secondCalls = [];
+  const second = await executeKiro(connection, secondCalls);
+  assert.equal(second.ok, true);
+  assert.equal(Object.hasOwn(secondCalls[0], "profileArn"), false);
+  assert.equal(discoveryCalls, 1);
+});
+
+test("strict OAuth profile discovery still fails closed for 403 and empty results", async (t) => {
+  setup(t);
+  for (const response of [
+    () => new Response("forbidden", { status: 403 }),
+    () => profileResponse(),
+  ]) {
+    setKiroProfileFetch(response);
+    const connection = addConnection({
+      provider: "kiro",
+      name: "Strict OAuth",
+      auth_type: "oauth",
+      credentials: { access_token: "[REDACTED:credential_assignment]" },
+    });
+    const calls = [];
+    const result = await executeKiro(connection, calls);
+    assert.equal(result.ok, false);
+    assert.equal(result.response.status, 400);
+    assert.equal((await result.response.json()).error.code, "kiro_profile_unavailable");
+    assert.equal(calls.length, 0);
+  }
+});
+
 test("existing profile ARN bypasses discovery and remains connection-scoped", async (t) => {
   setup(t);
   setOAuthFetch(async () => {

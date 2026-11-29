@@ -715,9 +715,12 @@ export async function executeWithFallback({
     }
     if (format !== "kiro" && format !== "codewhisperer") return bodyText;
     const profileArn = connection?.credentials?.profile_arn || connection?.credentials?.profileArn;
-    if (!profileArn) return bodyText;
     try {
       const parsed = JSON.parse(bodyText);
+      if (!profileArn) {
+        delete parsed.profileArn;
+        return JSON.stringify(parsed);
+      }
       // Never trust a profileArn supplied by the client; the selected
       // connection's account-owned value is authoritative.
       parsed.profileArn = profileArn;

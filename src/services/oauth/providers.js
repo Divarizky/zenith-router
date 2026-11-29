@@ -176,7 +176,7 @@ export async function discoverKiroProfiles(accessToken, { proxyUrl = null, conne
     const res = await (kiroProfileFetchOverride
       ? kiroProfileFetchOverride(KIRO_PROFILE_URL, init, { proxyUrl })
       : oauthFetch(KIRO_PROFILE_URL, init, { proxyUrl }));
-    if (!res.ok) return { ok: false, reason: "http" };
+    if (!res.ok) return { ok: false, reason: "http", status: res.status };
     const data = await res.json();
     const candidates = [
       ...(Array.isArray(data?.profiles) ? data.profiles.map((profile) => profile?.arn || profile?.profileArn) : []),

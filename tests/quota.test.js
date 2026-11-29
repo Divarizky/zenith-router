@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert";
-import { initDb, addConnection, getConnectionById, mergeConnectionCredentials } from "../src/db/index.js";
+import { initDb, addConnection, getConnectionById, mergeConnectionCredentials, getDb } from "../src/db/index.js";
 import {
   syncProviderQuota,
+  getAntigravityAcpTokenUsage,
   isConnectionExhausted,
   getAllQuotaStatus,
   setCustomQuotaFetcher,
@@ -138,6 +139,22 @@ test("quota service - getAllQuotaStatus includes virtual connection for ACP acco
   assert.strictEqual(acpEntry.auth_type, "oauth");
   assert.strictEqual(acpEntry.is_active, 1);
   assert.ok(acpEntry.quota);
-  assert.strictEqual(acpEntry.quota.type, "reset_time");
+  assert.strictEqual(acpEntry.quota.unit, "percent");
+  assert.strictEqual(acpEntry.quota.plan, "Antigravity ACP");
+  assert.deepEqual(Object.keys(acpEntry.quota.quotas).sort(), ["claude_gpt", "gemini"]);
+  assert.match(acpEntry.quota.quotas.gemini.usedLabel, /0 tok \(5h\).*0 tok \(7d\)/);
   assert.strictEqual(typeof acpEntry.is_exhausted, "boolean");
+});
+
+test("quota service aggregates Antigravity provider tokens by model pool and time window", () => {
+  const now = 2_000_000_000_000;
+  const insert = getDb().prepare("INSERT INTO usage_history (provider, model, total_tokens, timestamp) VALUES (?, ?, ?, ?)");
+  insert.run("antigravity", "gemini-2.5-pro", 1200, now - 60_000);
+  insert.run("antigravity", "claude-sonnet", 25_000, now - 2 * 3_600_000);
+  insert.run("antigravity", "gpt-4o", 100_000, now - 6 * 86_400_000);
+  insert.run("other", "gemini-2.5-pro", 999_000, now - 30_000);
+  assert.deepEqual(getAntigravityAcpTokenUsage("ignored", now), {
+    gemini: "1k tok (5h) · 1k tok (7d)",
+    claude_gpt: "25k tok (5h) · 125k tok (7d)",
+  });
 });

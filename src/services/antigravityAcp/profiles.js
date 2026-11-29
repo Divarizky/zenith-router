@@ -81,6 +81,14 @@ export function markAntigravityAcpAccountLimited(accountId, resetAt = null, buck
 
 export function getAntigravityAcpBucketLimits(accountId) { return bucketLimits(accountId); }
 export function isAntigravityAcpBucketLimited(accountId, bucket) { return (bucketLimits(accountId)[bucket] || 0) > clock(); }
+export function releaseAntigravityAcpAccountLimit(accountId, bucket = null) {
+  if (!bucket) return limitedUntil.delete(accountId);
+  const limits = limitedUntil.get(accountId);
+  if (!limits) return false;
+  const deleted = limits.delete(bucket);
+  if (!limits.size) limitedUntil.delete(accountId);
+  return deleted;
+}
 export function getAntigravityAcpAccountLimitedUntil(accountId) {
   const values = Object.values(bucketLimits(accountId));
   return values.length && values.every((until) => until > clock()) ? Math.min(...values) : null;

@@ -5,6 +5,8 @@ import { logQuiet } from "./logger.js";
 import { listAntigravityAcpProfiles, syncAntigravityAcpAccountEmail } from "./antigravityAcp/profiles.js";
 import { getAccounts } from "./antigravityAcp/accounts.js";
 import { inspectAntigravityAcpAccountQuota } from "./antigravityAcp/quota.js";
+import { getDb } from "../db/index.js";
+import { bucketForModel } from "./antigravityAcp/buckets.js";
 
 let customQuotaFetcher = null;
 
@@ -196,6 +198,24 @@ async function withFreshToken(connection, force, quiet) {
 /**
  * Retrieve current quota status for all connections
  */
+export function formatTokenCount(value) {
+  const n = Number(value) || 0;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\\.0$/, "")}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(Math.round(n));
+}
+
+export function getAntigravityAcpTokenUsage(_accountId, now = Date.now()) {
+  const rows = getDb().prepare(`SELECT model, timestamp, total_tokens AS tokens FROM usage_history WHERE provider = ? AND timestamp >= ?`).all("antigravity", now - 7 * 86_400_000);
+  const sums = { gemini: { five: 0, seven: 0 }, claude_gpt: { five: 0, seven: 0 } };
+  for (const row of rows) {
+    const key = bucketForModel(row.model);
+    sums[key].seven += Number(row.tokens) || 0;
+    if (Number(row.timestamp) >= now - 5 * 3_600_000) sums[key].five += Number(row.tokens) || 0;
+  }
+  return Object.fromEntries(Object.entries(sums).map(([key, x]) => [key, `${formatTokenCount(x.five)} tok (5h) · ${formatTokenCount(x.seven)} tok (7d)`]));
+}
+
 export function getAllQuotaStatus() {
   const connections = getConnections();
   const list = connections.map((c) => ({
@@ -212,25 +232,24 @@ export function getAllQuotaStatus() {
   try {
     const acpAccounts = listAntigravityAcpProfiles();
     for (const account of acpAccounts) {
-      const qData = account.quota?.quotas
-        ? {
-            unit: "percent",
-            plan: account.quota.planType || "Antigravity ACP",
-            quotas: account.quota.quotas,
-            buckets: account.quota.buckets || {},
-            active: account.active === true,
-            status: account.status,
-            reset_at: account.limitedUntil || account.quota?.resetAt || null,
-            updated_at: account.quota?.checkedAt || Date.now(),
-          }
-        : {
-            type: "reset_time",
-            status: account.status, // "ready" | "limited" | "unavailable"
-            buckets: account.quota?.buckets || {},
-            active: account.active === true,
-            reset_at: account.limitedUntil || account.quota?.resetAt || null,
-            updated_at: account.quota?.checkedAt || Date.now(),
-          };
+      const labels = getAntigravityAcpTokenUsage(account.id);
+      const sourceBuckets = account.quota?.buckets || {};
+      const quotaRows = Object.fromEntries([["gemini", "Gemini Models"], ["claude_gpt", "Claude & GPT"]].map(([key, displayName]) => {
+        const bucket = sourceBuckets[key] || {};
+        const resetAt = bucket.resetAt || account.limitedUntil || null;
+        const limited = (bucket.status === "limited" || account.status === "limited") && (!resetAt || Number(resetAt) > Date.now());
+        return [key, { ...(bucket.displayName ? bucket : {}), displayName, remaining: limited ? 0 : 100, remainingPercentage: limited ? 0 : 100, usedLabel: limited ? "Limited" : labels[key], resetAt: limited ? resetAt : null }];
+      }));
+      const qData = {
+        unit: "percent",
+        plan: account.quota?.planType || "Antigravity ACP",
+        quotas: quotaRows,
+        buckets: { ...sourceBuckets, ...quotaRows },
+        active: account.active === true,
+        status: account.status,
+        reset_at: account.limitedUntil || account.quota?.resetAt || null,
+        updated_at: account.quota?.checkedAt || Date.now(),
+      };
 
       list.push({
         id: `acp-${account.id}`,

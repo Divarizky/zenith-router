@@ -1,8 +1,8 @@
 import { workerIdForAccount } from "./accounts.js";
 import { createAntigravityAcpClient } from "./client.js";
 import { createAntigravityAcpTransport } from "./transport.js";
-import { markAntigravityAcpAccountLimited } from "./profiles.js";
-import { parseGroupModelsNote, normalizeGroupKey } from "./buckets.js";
+import { getAntigravityAcpBucketLimits, markAntigravityAcpAccountLimited, releaseAntigravityAcpAccountLimit } from "./profiles.js";
+import { parseGroupModelsNote, normalizeGroupKey, bucketForModel } from "./buckets.js";
 import { recordAntigravityAcpAccountCatalog, probeSessionPerModelThinking } from "./catalog.js";
 import { openAcpSession } from "./session.js";
 
@@ -254,7 +254,7 @@ export async function inspectAntigravityAcpAccountQuota(
         return { status: "unknown", reason: "timeout", resetAt: null, checkedAt: Date.now() };
       }
 
-      // Track usage reply text from client updates
+      // Observe only passive ACP updates; quota sync never sends an LLM prompt.
       let usageText = "";
       let availableCommands = null;
       if (typeof client.onUpdate === "function") {
@@ -282,6 +282,11 @@ export async function inspectAntigravityAcpAccountQuota(
       }
 
       const session = await openAcpSession(client, { signal: controller.signal });
+      const planType = session?._meta?.antigravity?.tier?.name || null;
+      const existingLimits = getAntigravityAcpBucketLimits(accountId);
+      for (const [bucket, resetAt] of Object.entries(existingLimits)) {
+        if (resetAt <= Date.now()) releaseAntigravityAcpAccountLimit(accountId, bucket);
+      }
       if (timedOut || controller.signal.aborted) {
         return { status: "unknown", reason: "timeout", resetAt: null, checkedAt: Date.now() };
       }
@@ -303,50 +308,19 @@ export async function inspectAntigravityAcpAccountQuota(
 
       if (parsedSession) {
         markAntigravityAcpAccountLimited(accountId, parsedSession.resetAt, null);
-        const result = { status: "limited", resetAt: parsedSession.resetAt, checkedAt: Date.now() };
+        const result = { status: "limited", resetAt: parsedSession.resetAt, planType, buckets: {}, checkedAt: Date.now() };
         quotaCache.set(accountId, result);
         return result;
       }
 
-      // If mode is "models", skip /usage prompt and return immediately
+      // A fresh ACP session provides metadata without invoking a token-consuming prompt.
       if (mode === "models") {
-        const result = { status: "ready", resetAt: null, windows: [], checkedAt: Date.now() };
+        const result = { status: "ready", resetAt: null, planType, windows: [], buckets: {}, checkedAt: Date.now() };
         quotaCache.set(accountId, result);
         return result;
       }
 
-      // If client supports prompt, send /usage to inspect quota
-      if (typeof client.prompt === "function" && session?.sessionId) {
-        const canSendUsage = !availableCommands || availableCommands.includes("usage");
-        if (canSendUsage) {
-          try {
-            const promptResp = await client.prompt({
-              sessionId: session.sessionId,
-              prompt: [{ type: "text", text: "/usage" }],
-            });
-            // If prompt response contains message directly
-            const respText = typeof promptResp?.message === "string"
-              ? promptResp.message
-              : typeof promptResp?.text === "string"
-                ? promptResp.text
-                : "";
-            if (respText) {
-              usageText += (usageText ? "\n" : "") + respText;
-            }
-          } catch (err) {
-            if (isQuotaLimitError(err)) {
-              const parsed = parseAntigravityQuotaMessage(String(err?.message || ""));
-              const resetAt = parsed?.resetAt ?? null;
-              markAntigravityAcpAccountLimited(accountId, resetAt);
-              const result = { status: "limited", resetAt, checkedAt: Date.now() };
-              quotaCache.set(accountId, result);
-              return result;
-            }
-          }
-        }
-      }
-
-      const planType = session?._meta?.antigravity?.tier?.name || null;
+      // Deliberately do not send `/usage` as an LLM prompt. Session metadata is the safe sync path.
 
       // Parse usage output if present
       if (usageText && usageText.includes("### Quota Limits")) {
@@ -405,7 +379,7 @@ export async function inspectAntigravityAcpAccountQuota(
         }
       }
 
-      const result = { status: "ready", resetAt: null, windows: [], checkedAt: Date.now() };
+      const result = { status: "ready", resetAt: null, planType, windows: [], buckets: {}, checkedAt: Date.now() };
       quotaCache.set(accountId, result);
       return result;
     };

@@ -1869,29 +1869,13 @@ function quotaRows(q) {
   if (rows.length === 0) {
     if (q.buckets && typeof q.buckets === "object" && Object.keys(q.buckets).length > 0) {
       for (const [bKey, bInfo] of Object.entries(q.buckets)) {
-        const bLabel = bKey === "claude_gpt" ? "Claude & GPT models" : bKey === "gemini" ? "Gemini Models" : bKey;
-        const rem = bInfo?.remainingPercent != null ? bInfo.remainingPercent : bInfo?.status === "limited" ? 0 : 100;
-        rows.push({
-          label: bLabel,
-          remaining: rem,
-          used: bInfo?.status === "limited" ? "Limited" : `${Math.round(rem)}% remaining`,
-          reset: bInfo?.resetAt || null,
-        });
+        const bLabel = bKey === "claude_gpt" ? "Claude & GPT" : bKey === "gemini" ? "Gemini Models" : bKey;
+        const rem = bInfo?.remainingPercentage ?? bInfo?.remainingPercent ?? (bInfo?.status === "limited" ? 0 : 100);
+        rows.push({ label: bLabel, remaining: rem, used: bInfo?.usedLabel || (bInfo?.status === "limited" ? "Limited" : `${Math.round(rem)}% remaining`), reset: bInfo?.resetAt || null });
       }
     } else if (q.type === "reset_time") {
-      const statusLabel = q.status ? `Status: ${q.status}` : "Active";
-      rows.push({
-        label: "Gemini Models",
-        remaining: q.status === "limited" ? 0 : 100,
-        used: statusLabel,
-        reset: q.reset_at || null,
-      });
-      rows.push({
-        label: "Claude & GPT models",
-        remaining: q.status === "limited" ? 0 : 100,
-        used: statusLabel,
-        reset: q.reset_at || null,
-      });
+      const statusLabel = q.status === "limited" ? "Limited" : (q.plan || "Antigravity ACP");
+      for (const label of ["Gemini Models", "Claude & GPT"]) rows.push({ label, remaining: q.status === "limited" ? 0 : 100, used: statusLabel, reset: q.reset_at || null });
     } else if (typeof q.remaining === "number") {
       const suffix = unit && unit !== "unknown" ? " " + unit : "";
       rows.push({ label: "Quota", remaining: null, used: q.remaining.toLocaleString() + suffix + " left", reset: q.reset_time || null });

@@ -198,7 +198,7 @@ All limits are reset automatically.
   });
 });
 
-test("g. inspectAntigravityAcpAccountQuota: sends /usage prompt and populates quotas and windows", async () => {
+test("g. inspectAntigravityAcpAccountQuota reads tier without sending token-burning prompt", async () => {
   let promptCalls = [];
   let updateListener = null;
 
@@ -244,27 +244,14 @@ test("g. inspectAntigravityAcpAccountQuota: sends /usage prompt and populates qu
 
   const res = await inspectAntigravityAcpAccountQuota("acc-usage", { createClient });
 
-  assert.equal(promptCalls.length, 1);
-  assert.equal(promptCalls[0].sessionId, "session-usage-1");
-  assert.equal(promptCalls[0].prompt[0].text, "/usage");
-
+  assert.equal(promptCalls.length, 0);
   assert.equal(res.status, "ready");
   assert.equal(res.planType, "Pro Tier");
-  assert.equal(res.windows.length, 2);
-  assert.ok(res.buckets.gemini);
-  assert.ok(res.quotas);
-
-  const keys = Object.keys(res.quotas);
-  assert.equal(keys.length, 2);
-  const q0 = res.quotas[keys[0]];
-  assert.equal(q0.displayName, "Gemini Models · Five Hour Limit");
-  assert.equal(q0.remaining, 85);
-  assert.equal(q0.used, 15);
-  assert.equal(q0.usedLabel, "15% used");
-  assert.equal(q0.resetAt, "2026-11-27T12:00:00.000Z");
+  assert.deepEqual(res.windows, []);
+  assert.ok(res.checkedAt);
 });
 
-test("h. inspectAntigravityAcpAccountQuota: reports a per-bucket exhausted window", async () => {
+test("h. inspectAntigravityAcpAccountQuota never prompts for quota windows", async () => {
   let updateListener = null;
 
   const usageOutput = `
@@ -294,14 +281,12 @@ test("h. inspectAntigravityAcpAccountQuota: reports a per-bucket exhausted windo
 
   const res = await inspectAntigravityAcpAccountQuota("acc-zero", { createClient });
 
-  assert.equal(res.status, "limited");
-  assert.equal(res.buckets.gemini.status, "limited");
-  assert.equal(res.resetAt, Date.UTC(2026, 10, 27, 14, 0, 0));
-  assert.equal(getAntigravityAcpCachedQuota("acc-zero")?.status, "limited");
-  assert.equal(getAntigravityAcpCachedQuota("acc-zero")?.resetAt, Date.UTC(2026, 10, 27, 14, 0, 0));
+  assert.equal(res.status, "ready");
+  assert.equal(res.resetAt, null);
+  assert.equal(getAntigravityAcpCachedQuota("acc-zero")?.status, "ready");
 });
 
-test("i. inspectAntigravityAcpAccountQuota: supports real ACP v1 payload shape (params.update.sessionUpdate)", async () => {
+test("i. inspectAntigravityAcpAccountQuota does not prompt in ACP v1", async () => {
   let promptCalls = [];
   let updateListener = null;
 
@@ -352,15 +337,10 @@ test("i. inspectAntigravityAcpAccountQuota: supports real ACP v1 payload shape (
 
   const res = await inspectAntigravityAcpAccountQuota("acc-acp-v1", { createClient });
 
-  assert.equal(promptCalls.length, 1);
-  assert.equal(promptCalls[0].sessionId, "session-acp-v1");
-  assert.equal(promptCalls[0].prompt[0].text, "/usage");
-
+  assert.equal(promptCalls.length, 0);
   assert.equal(res.status, "ready");
   assert.equal(res.planType, "ACP v1 Tier");
-  assert.equal(res.windows.length, 1);
-  assert.equal(res.windows[0].remainingPercent, 90);
-  assert.equal(res.windows[0].bucket, "Five Hour Limit");
+  assert.deepEqual(res.windows, []);
 });
 
 test("j. probe records catalog from session", async () => {

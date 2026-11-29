@@ -92,7 +92,6 @@ import {
   handleToggleCombo,
   handleDeleteCombo,
 } from "./ui/pages/combos.js";
-import { renderTokenSaverPage, handleSaveTokenSaver } from "./ui/pages/tokenSaver.js";
 import { renderDlpPage, handleSaveDlp } from "./ui/pages/dlp.js";
 import {
   renderSettingsPage,
@@ -270,7 +269,6 @@ app.get("/dashboard/models", (c) => c.redirect("/dashboard/providers"));
 app.get("/dashboard/usage", (c) => c.html(renderUsagePage(PORT, c.req.query(), resolveLanguage(c))));
 // Old pages merged into Settings; keep bookmarks working.
 app.get("/dashboard/token-saver", (c) => c.redirect("/dashboard/settings#tokensaver"));
-app.post("/dashboard/token-saver", handleSaveTokenSaver);
 app.get("/dashboard/dlp", (c) => c.redirect("/dashboard/settings#access"));
 app.post("/dashboard/dlp", handleSaveDlp);
 app.get("/dashboard/settings", (c) => c.html(renderSettingsPage(PORT, c.req.query(), resolveLanguage(c))));

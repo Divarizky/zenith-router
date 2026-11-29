@@ -234,9 +234,9 @@ export default {
     title: "Token Saver",
     subtitle: "Reduce token consumption without modifying tool structures. Tool results and assistant turns remain untouched.",
     rtk_label: "RTK (Reduced Token Kit)",
-    rtk_hint: "Compresses repetitive lines in prompt context. Tool outputs and assistant turns are preserved.",
+    rtk_hint: "Compresses repetitive lines only in user messages. Tool outputs and assistant turns are preserved.",
     caveman_label: "Caveman Conciseness Compactor",
-    caveman_hint: "Appends conciseness instructions to system prompts. Off by default as it alters agent behavior.",
+    caveman_hint: "Adds concise-answer instructions to the system prompt. Turn it off when you need longer answers.",
     saved_notice: "Token Saver settings saved successfully.",
   },
   agyAcp: {

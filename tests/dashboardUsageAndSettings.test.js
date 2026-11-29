@@ -140,7 +140,7 @@ test("GET /dashboard/settings - renders DLP and Token Saver settings", async () 
   assert.strictEqual(res.status, 200);
 
   const html = await res.text();
-  assert.ok(html.includes("Token &amp; Prompt Saver") || html.includes("Token & Prompt Saver"));
+  assert.ok(html.includes("Token Saver"));
   assert.ok(html.includes("token_saver_rtk"));
   assert.ok(html.includes("token_saver_caveman"));
   assert.ok(html.includes("dlp_mode"));
@@ -201,21 +201,43 @@ test("POST /dashboard/quota/sync/all - refreshes every linked provider quota", a
   }
 });
 
-test("POST /dashboard/token-saver - legacy route saves settings and redirects to settings#tokensaver", async () => {
+test("POST /dashboard/settings - token saver checkboxes can be turned off and on", async () => {
   initDb(":memory:");
+  setSetting("token_saver_rtk", "true");
+  setSetting("token_saver_caveman", "true");
 
-  const formData = new FormData();
-  formData.append("token_saver_rtk", "true");
-  formData.append("token_saver_caveman", "false");
+  // A browser omits unchecked checkboxes. The section marker identifies this
+  // as the complete Settings form, so both options must be saved as false.
+  const disabled = form({ token_saver_section: "true" });
+  const disabledRes = await app.request("/dashboard/settings", { method: "POST", body: disabled });
+  assert.strictEqual(disabledRes.status, 302);
+  assert.strictEqual(getSetting("token_saver_rtk"), "false");
+  assert.strictEqual(getSetting("token_saver_caveman"), "false");
 
-  const res = await app.request("/dashboard/token-saver", {
+  const enabled = form({
+    token_saver_section: "true",
+    token_saver_rtk: "true",
+    token_saver_caveman: "on",
+  });
+  const enabledRes = await app.request("/dashboard/settings", { method: "POST", body: enabled });
+  assert.strictEqual(enabledRes.status, 302);
+  assert.strictEqual(getSetting("token_saver_rtk"), "true");
+  assert.strictEqual(getSetting("token_saver_caveman"), "true");
+});
+
+test("POST /dashboard/settings - partial form does not overwrite token saver options", async () => {
+  initDb(":memory:");
+  setSetting("token_saver_rtk", "true");
+  setSetting("token_saver_caveman", "true");
+
+  const res = await app.request("/dashboard/settings", {
     method: "POST",
-    body: formData,
+    body: form({ combo_round_robin_count: "3" }),
   });
 
   assert.strictEqual(res.status, 302);
-  assert.strictEqual(res.headers.get("location"), "/dashboard/settings?saved=1#tokensaver");
-  assert.strictEqual(getSetting("token_saver_caveman"), "false");
+  assert.strictEqual(getSetting("token_saver_rtk"), "true");
+  assert.strictEqual(getSetting("token_saver_caveman"), "true");
 });
 
 test("GET /api/topology/active - reports live in-flight and last provider", async () => {

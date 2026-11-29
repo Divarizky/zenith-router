@@ -234,9 +234,9 @@ export default {
     title: "Token Saver",
     subtitle: "Kurangi pemakaian token tanpa mengubah struktur tool. Tool result dan pesan asisten tidak disentuh.",
     rtk_label: "RTK (Reduced Token Kit)",
-    rtk_hint: "Memadatkan baris berulang pada teks yang kamu ketik. Output tool dan turn asisten dibiarkan utuh.",
+    rtk_hint: "Memadatkan baris berulang hanya pada pesan user. Output tool dan pesan asisten dibiarkan utuh.",
     caveman_label: "Caveman Conciseness Compactor",
-    caveman_hint: "Menambahkan aturan ringkas ke system prompt. Default mati karena mengubah perilaku agent.",
+    caveman_hint: "Menambahkan instruksi jawaban ringkas ke system prompt. Nonaktifkan jika membutuhkan jawaban panjang.",
     saved_notice: "Pengaturan Token Saver berhasil disimpan.",
   },
   agyAcp: {

@@ -70,6 +70,11 @@ function fallbackOptions(current) {
  * POST handler — a per-card form would need partial writes, and a missing
  * checkbox in a partial POST reads as "off".
  */
+function parseCheckbox(value) {
+  const values = Array.isArray(value) ? value : [value];
+  return values.some((item) => item === "true" || item === "on") ? "true" : "false";
+}
+
 function sectionCard({ id, iconName, title, hint, rows }) {
   return `
     <section class="card" id="${id}">
@@ -282,16 +287,18 @@ export function renderSettingsPage(port = 20120, query = {}, lang = DEFAULT_LANG
       ${sectionCard({
         id: "tokensaver",
         iconName: "bolt",
-        title: "Token &amp; Prompt Saver",
-        hint: "Optimasi dan kompresi token untuk menghemat kuota inferensi tanpa merusak struktur respons.",
+        title: escapeHtml(t("token_saver.title", {}, currentLang)),
+        hint: escapeHtml(t("token_saver.subtitle", {}, currentLang)),
         rows: `
+        <input type="hidden" name="token_saver_section" value="true" />
         <div class="setting-row">
           <div class="setting-info">
-            <strong>RTK (Reduced Token Kit)</strong>
-            <p class="hint">Memadatkan baris berulang pada teks input pengguna. Output tool dan asisten tetap utuh.</p>
+            <strong>${escapeHtml(t("token_saver.rtk_label", {}, currentLang))}</strong>
+            <p class="hint">${escapeHtml(t("token_saver.rtk_hint", {}, currentLang))}</p>
           </div>
           <div class="setting-action">
             <label class="switch" aria-label="RTK">
+              <input type="hidden" name="token_saver_rtk" value="false" />
               <input type="checkbox" name="token_saver_rtk" value="true" ${isRtkEnabled ? "checked" : ""} />
               <span class="slider"></span>
             </label>
@@ -300,11 +307,12 @@ export function renderSettingsPage(port = 20120, query = {}, lang = DEFAULT_LANG
 
         <div class="setting-row">
           <div class="setting-info">
-            <strong>Caveman Conciseness Compactor</strong>
-            <p class="hint">Menambahkan instruksi jawaban ringkas ke prompt sistem. Nonaktifkan jika membutuhkan jawaban panjang.</p>
+            <strong>${escapeHtml(t("token_saver.caveman_label", {}, currentLang))}</strong>
+            <p class="hint">${escapeHtml(t("token_saver.caveman_hint", {}, currentLang))}</p>
           </div>
           <div class="setting-action">
             <label class="switch" aria-label="Caveman">
+              <input type="hidden" name="token_saver_caveman" value="false" />
               <input type="checkbox" name="token_saver_caveman" value="true" ${isCavemanEnabled ? "checked" : ""} />
               <span class="slider"></span>
             </label>
@@ -422,17 +430,17 @@ export function renderSettingsPage(port = 20120, query = {}, lang = DEFAULT_LANG
 export async function handleSaveSettings(c) {
   const body = await c.req.parseBody();
 
-  const requireKey = body.require_api_key === "true" || body.require_api_key === "on" ? "true" : "false";
-  const requireLogin = body.require_login === "true" || body.require_login === "on";
-  const trafficGuard = body.traffic_guard_enabled === "true" || body.traffic_guard_enabled === "on" ? "true" : "false";
+  const requireKey = parseCheckbox(body.require_api_key);
+  const requireLogin = parseCheckbox(body.require_login) === "true";
+  const trafficGuard = parseCheckbox(body.traffic_guard_enabled);
   const maxConcurrency = String(Number(body.max_account_concurrency) || 2);
-  const requestJitter = body.request_jitter_enabled === "true" || body.request_jitter_enabled === "on" ? "true" : "false";
+  const requestJitter = parseCheckbox(body.request_jitter_enabled);
   const comboHoldCount = String(Math.max(1, Math.trunc(Number(body.combo_round_robin_count) || 1)));
   const fallbackModel = String(body.default_fallback_model || "").trim();
   const rawDlpMode = String(body.dlp_mode || "").toLowerCase().trim();
   const rawUiLang = String(body.ui_language || "").toLowerCase().trim();
-  const tokenSaverRtk = body.token_saver_rtk === "true" || body.token_saver_rtk === "on" ? "true" : "false";
-  const tokenSaverCaveman = body.token_saver_caveman === "true" || body.token_saver_caveman === "on" ? "true" : "false";
+  const tokenSaverRtk = parseCheckbox(body.token_saver_rtk);
+  const tokenSaverCaveman = parseCheckbox(body.token_saver_caveman);
 
   // Ubah password jika new_password diisi. Divalidasi sebelum apa pun ditulis.
   const newPassword = String(body.new_password || "").trim();
@@ -464,10 +472,10 @@ export async function handleSaveSettings(c) {
       sameSite: "Lax",
     });
   }
-  if (body.token_saver_rtk !== undefined) {
+  // Only the Settings page submits this marker. Other partial POSTs to this
+  // handler must not turn Token Saver options off just because checkboxes are absent.
+  if (body.token_saver_section !== undefined) {
     setSetting("token_saver_rtk", tokenSaverRtk);
-  }
-  if (body.token_saver_caveman !== undefined) {
     setSetting("token_saver_caveman", tokenSaverCaveman);
   }
   if (newPassword) {

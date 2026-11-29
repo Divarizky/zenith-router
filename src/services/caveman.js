@@ -7,75 +7,128 @@
  * these functions directly.
  */
 
+import { FORMATS } from "../translator/formats.js";
+
 export const CAVEMAN_PROMPT =
   "Respond with high technical density and minimal filler. Omit conversational pleasantries, repetition, and preamble. State facts, solutions, code, and direct answers plainly.";
 
-/** True when the Caveman instruction is already present, so it is not added twice. */
+/** True when the complete Caveman prompt is already present. */
 export function hasCaveman(text) {
-  if (!text || typeof text !== "string") return false;
-  return (
-    text.includes("minimal filler") ||
-    text.includes("high technical density") ||
-    text.includes("caveman")
-  );
+  return typeof text === "string" && text.includes(CAVEMAN_PROMPT);
 }
 
-/**
- * Inject Caveman prompt into request body (supporting both OpenAI and Claude formats)
- */
-export function injectCaveman(body, format = "openai") {
-  if (!body) return body;
+function appendPrompt(content) {
+  if (typeof content === "string") return `${content}\n\n${CAVEMAN_PROMPT}`;
+  if (Array.isArray(content)) return [...content, { type: "text", text: CAVEMAN_PROMPT }];
+  return CAVEMAN_PROMPT;
+}
 
-  // Handle Anthropic Claude format
-  if (format === "claude") {
-    if (typeof body.system === "string") {
-      if (hasCaveman(body.system)) return body;
-      return {
-        ...body,
-        system: `${body.system}\n\n${CAVEMAN_PROMPT}`,
-      };
-    }
-
-    if (Array.isArray(body.system)) {
-      const alreadyHas = body.system.some((b) => b && hasCaveman(b.text));
-      if (alreadyHas) return body;
-      return {
-        ...body,
-        system: [...body.system, { type: "text", text: CAVEMAN_PROMPT }],
-      };
-    }
-
-    return {
-      ...body,
-      system: CAVEMAN_PROMPT,
-    };
+function contentHasCaveman(content) {
+  if (typeof content === "string") return hasCaveman(content);
+  if (Array.isArray(content)) {
+    return content.some((part) => hasCaveman(typeof part === "string" ? part : part?.text));
   }
+  return false;
+}
 
-  // Handle OpenAI format
+function isInstructionMessage(message) {
+  return message?.role === "system" || message?.role === "developer";
+}
+
+function injectOpenAI(body) {
   if (!Array.isArray(body.messages)) return body;
 
   const messages = [...body.messages];
-  const systemIdx = messages.findIndex((m) => m && m.role === "system");
+  const instructionMessages = messages.filter(isInstructionMessage);
+  if (instructionMessages.some((message) => contentHasCaveman(message.content))) return body;
 
-  if (systemIdx !== -1) {
-    const sysMsg = messages[systemIdx];
-    if (typeof sysMsg.content === "string") {
-      if (hasCaveman(sysMsg.content)) return body;
-      messages[systemIdx] = {
-        ...sysMsg,
-        content: `${sysMsg.content}\n\n${CAVEMAN_PROMPT}`,
-      };
-    }
+  const instructionIdx = messages.findIndex(isInstructionMessage);
+  if (instructionIdx === -1) {
+    messages.unshift({ role: "system", content: CAVEMAN_PROMPT });
   } else {
-    // Prepend new system message
-    messages.unshift({
-      role: "system",
-      content: CAVEMAN_PROMPT,
-    });
+    const message = messages[instructionIdx];
+    messages[instructionIdx] = {
+      ...message,
+      content: appendPrompt(message.content),
+    };
   }
 
-  return {
-    ...body,
-    messages,
-  };
+  return { ...body, messages };
+}
+
+function injectClaude(body) {
+  if (typeof body.system === "string") {
+    if (hasCaveman(body.system)) return body;
+    return { ...body, system: appendPrompt(body.system) };
+  }
+
+  if (Array.isArray(body.system)) {
+    if (body.system.some((block) => contentHasCaveman(block?.text))) return body;
+    return {
+      ...body,
+      system: [...body.system, { type: "text", text: CAVEMAN_PROMPT }],
+    };
+  }
+
+  return { ...body, system: CAVEMAN_PROMPT };
+}
+
+function injectResponses(body) {
+  if (typeof body.instructions === "string") {
+    if (hasCaveman(body.instructions)) return body;
+    return { ...body, instructions: appendPrompt(body.instructions) };
+  }
+
+  // Responses requests commonly carry the user turn in `input` and omit
+  // instructions altogether. Add the system-level instruction without
+  // rewriting input.
+  if (Object.prototype.hasOwnProperty.call(body, "input")) {
+    return { ...body, instructions: CAVEMAN_PROMPT };
+  }
+
+  return { ...body, instructions: CAVEMAN_PROMPT };
+}
+
+function geminiValueHasCaveman(value) {
+  if (typeof value === "string") return hasCaveman(value);
+  return contentHasCaveman(value?.parts);
+}
+
+function appendGeminiPrompt(value) {
+  if (typeof value === "string") return appendPrompt(value);
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const parts = Array.isArray(value.parts) ? value.parts : [];
+    return { ...value, parts: [...parts, { text: CAVEMAN_PROMPT }] };
+  }
+  return { parts: [{ text: CAVEMAN_PROMPT }] };
+}
+
+function injectGemini(body) {
+  const hasCamelCase = Object.prototype.hasOwnProperty.call(body, "systemInstruction");
+  const hasSnakeCase = Object.prototype.hasOwnProperty.call(body, "system_instruction");
+  const key = hasCamelCase ? "systemInstruction" : hasSnakeCase ? "system_instruction" : "systemInstruction";
+
+  if (geminiValueHasCaveman(body.systemInstruction) || geminiValueHasCaveman(body.system_instruction)) {
+    return body;
+  }
+
+  return { ...body, [key]: appendGeminiPrompt(body[key]) };
+}
+
+/** Inject Caveman prompt into a supported request body without mutating it. */
+export function injectCaveman(body, format = FORMATS.OPENAI) {
+  if (!body || typeof body !== "object") return body;
+
+  switch (format) {
+    case FORMATS.CLAUDE:
+      return injectClaude(body);
+    case FORMATS.OPENAI:
+      return injectOpenAI(body);
+    case FORMATS.OPENAI_RESPONSES:
+      return injectResponses(body);
+    case FORMATS.GEMINI:
+      return injectGemini(body);
+    default:
+      return body;
+  }
 }

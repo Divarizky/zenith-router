@@ -55,3 +55,64 @@ test("caveman service - prevents duplicate injection if prompt already present",
   const count = (modified.messages[0].content.match(/minimal filler/g) || []).length;
   assert.strictEqual(count, 1, "Must not inject duplicate Caveman rules");
 });
+
+test("caveman service - only recognizes the complete prompt, not incidental wording", () => {
+  assert.strictEqual(hasCaveman("This caveman mode has minimal filler."), false);
+  assert.strictEqual(hasCaveman("Use high technical density in this answer."), false);
+  assert.strictEqual(hasCaveman(CAVEMAN_PROMPT), true);
+
+  const body = { messages: [{ role: "system", content: "Mention caveman in documentation." }] };
+  const modified = injectCaveman(body, "openai");
+  assert.strictEqual(modified.messages[0].content.includes(CAVEMAN_PROMPT), true);
+});
+
+test("caveman service - treats OpenAI developer messages as instructions", () => {
+  const body = {
+    messages: [
+      { role: "developer", content: "Use the project conventions." },
+      { role: "user", content: "Hello" },
+    ],
+  };
+
+  const modified = injectCaveman(body, "openai");
+  assert.strictEqual(modified.messages.length, 2);
+  assert.strictEqual(modified.messages[0].role, "developer");
+  assert.ok(modified.messages[0].content.includes(CAVEMAN_PROMPT));
+});
+
+test("caveman service - supports array content on an OpenAI system message", () => {
+  const body = {
+    messages: [
+      { role: "system", content: [{ type: "text", text: "Be concise." }] },
+      { role: "user", content: "Hello" },
+    ],
+  };
+
+  const modified = injectCaveman(body, "openai");
+  assert.deepStrictEqual(modified.messages[0].content.at(-1), {
+    type: "text",
+    text: CAVEMAN_PROMPT,
+  });
+});
+
+test("caveman service - supports OpenAI Responses instructions and input", () => {
+  const withInstructions = injectCaveman({ input: "Hello", instructions: "Be precise." }, "openai-responses");
+  assert.ok(withInstructions.instructions.includes(CAVEMAN_PROMPT));
+
+  const withoutInstructions = injectCaveman({ input: [{ type: "message", role: "user", content: "Hello" }] }, "openai-responses");
+  assert.strictEqual(withoutInstructions.instructions, CAVEMAN_PROMPT);
+});
+
+test("caveman service - supports Gemini systemInstruction parts", () => {
+  const body = { contents: [], systemInstruction: { parts: [{ text: "Be precise." }] } };
+  const modified = injectCaveman(body, "gemini");
+  assert.deepStrictEqual(modified.systemInstruction.parts.at(-1), { text: CAVEMAN_PROMPT });
+
+  const snakeCase = injectCaveman({ system_instruction: { parts: [{ text: "Be precise." }] } }, "gemini");
+  assert.deepStrictEqual(snakeCase.system_instruction.parts.at(-1), { text: CAVEMAN_PROMPT });
+});
+
+test("caveman service - leaves unknown formats unchanged", () => {
+  const body = { messages: [{ role: "user", content: "Hello" }] };
+  assert.strictEqual(injectCaveman(body, "unknown-format"), body);
+});

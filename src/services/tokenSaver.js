@@ -52,9 +52,11 @@ export function applyTokenSaver(body, format = "openai", options = {}) {
  * Token saver options for one request, from global settings and the per-request bypass header
  */
 export function tokenSaverOptions(settings, headerValue) {
+  const normalizedHeader = String(headerValue).trim().toLowerCase();
+
   return {
-    headerDisabled: headerValue === "false",
-    rtk: settings.token_saver_rtk !== "false",
-    caveman: settings.token_saver_caveman === "true",
+    headerDisabled: ["false", "0", "off", "no"].includes(normalizedHeader),
+    rtk: settings?.token_saver_rtk !== "false",
+    caveman: settings?.token_saver_caveman === "true",
   };
 }

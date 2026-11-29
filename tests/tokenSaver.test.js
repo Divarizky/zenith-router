@@ -56,7 +56,19 @@ test("tokenSaver pipeline - RTK leaves tool results and assistant turns untouche
   assert.notStrictEqual(optimized.messages[2].content[1].text, fileContents, "User-typed text is still condensed");
 });
 
-test("tokenSaver pipeline - options follow settings and the bypass header", () => {
+test("tokenSaver pipeline - normalizes bypass header values", () => {
+  const settings = { token_saver_rtk: "true", token_saver_caveman: "false" };
+
+  for (const headerValue of ["false", "False", " OFF ", "0", "no"]) {
+    assert.strictEqual(tokenSaverOptions(settings, headerValue).headerDisabled, true, headerValue);
+  }
+
+  for (const headerValue of [undefined, "true"]) {
+    assert.strictEqual(tokenSaverOptions(settings, headerValue).headerDisabled, false, String(headerValue));
+  }
+});
+
+test("tokenSaver pipeline - options follow settings and tolerate missing settings", () => {
   assert.deepStrictEqual(tokenSaverOptions({ token_saver_rtk: "true", token_saver_caveman: "false" }, undefined), {
     headerDisabled: false,
     rtk: true,
@@ -66,6 +78,16 @@ test("tokenSaver pipeline - options follow settings and the bypass header", () =
     headerDisabled: true,
     rtk: false,
     caveman: true,
+  });
+  assert.deepStrictEqual(tokenSaverOptions(null, undefined), {
+    headerDisabled: false,
+    rtk: true,
+    caveman: false,
+  });
+  assert.deepStrictEqual(tokenSaverOptions(undefined, undefined), {
+    headerDisabled: false,
+    rtk: true,
+    caveman: false,
   });
 });
 

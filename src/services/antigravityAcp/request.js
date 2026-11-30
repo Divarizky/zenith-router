@@ -1,5 +1,7 @@
 const MAX_TEXT_PROMPT_BYTES = 2 * 1024 * 1024;
 const MAX_PROMPT_BYTES = 20 * 1024 * 1024;
+const MAX_TOOL_RESULT_CHARS = 12_000;
+const MAX_TOOL_SCHEMA_CHARS = 8_000;
 const ACCEPTED_FIELDS = new Set([
   "model", "messages", "stream", "stream_options", "reasoning_effort", "reasoning",
   "tools", "tool_choice", "parallel_tool_calls",
@@ -127,6 +129,20 @@ function extractMessageParts(content) {
   return { ok: true, text: textParts.join("\n").trim(), blocks, hasImage };
 }
 
+function truncateText(value, maxChars = MAX_TOOL_RESULT_CHARS) {
+  const text = String(value ?? "");
+  if (text.length <= maxChars) return text;
+  const head = Math.ceil(maxChars * 0.65);
+  const tail = Math.floor(maxChars * 0.25);
+  const omitted = text.length - head - tail;
+  return `${text.slice(0, head)}\n[...truncated ${omitted} chars...]\n${text.slice(-tail)}`;
+}
+
+function compactToolSchema(value) {
+  const json = JSON.stringify(value ?? {});
+  return truncateText(json, MAX_TOOL_SCHEMA_CHARS);
+}
+
 function buildToolSystemPromptAppend(tools, toolChoice, parallelToolCalls) {
   const lines = [
     "IMPORTANT: This session runs behind a stateless proxy. All built-in/native ACP tools (read_file, write_file, edit_file, run_command, search_web, list_dir, etc.) are DISABLED and will ALWAYS fail or be denied.",
@@ -154,7 +170,7 @@ function buildToolSystemPromptAppend(tools, toolChoice, parallelToolCalls) {
   for (const tool of tools) {
     const fn = tool.function;
     const desc = typeof fn.description === "string" && fn.description.trim() ? fn.description.trim() : "No description provided.";
-    const params = fn.parameters !== undefined ? JSON.stringify(fn.parameters) : "{}";
+    const params = fn.parameters !== undefined ? compactToolSchema(fn.parameters) : "{}";
     lines.push(`- ${fn.name}: ${desc}`);
     lines.push(`  Parameters: ${params}`);
   }
@@ -170,6 +186,7 @@ export function normalizeAcpChatRequest(body) {
   }
   const turns = [];
   const promptBlocks = [];
+  const clientSystemParts = [];
   let hasImages = false;
   for (const message of body.messages) {
     if (!message || typeof message !== "object" || Array.isArray(message)) return invalid("acp_unsupported_request", "ACP message is invalid");
@@ -180,16 +197,17 @@ export function normalizeAcpChatRequest(body) {
     hasImages ||= extracted.hasImage;
     if (originalRole === "tool") {
       if (typeof message.tool_call_id !== "string" || !message.tool_call_id.trim()) return invalid("acp_unsupported_request", "ACP tool message requires tool_call_id");
-      const toolName = typeof message.name === "string" && message.name.trim() ? ` name=${message.name.trim()}` : "";
-      const marker = `[Tool Result id=${message.tool_call_id.trim()}${toolName}]`;
-      turns.push(extracted.text ? `${marker} ${extracted.text}` : marker);
-      const blocks = [...extracted.blocks];
-      if (blocks.length && blocks[0].type === "text") blocks[0] = { ...blocks[0], text: `${marker}${blocks[0].text ? ` ${blocks[0].text}` : ""}` };
-      else blocks.unshift({ type: "text", text: marker });
-      promptBlocks.push(...blocks);
+      const toolName = typeof message.name === "string" && message.name.trim() ? ` name="${message.name.trim()}"` : "";
+      const marker = `<zenith_tool_result id="${message.tool_call_id.trim()}"${toolName}>${truncateText(extracted.text)}</zenith_tool_result>`;
+      turns.push(marker);
+      promptBlocks.push({ type: "text", text: marker });
       continue;
     }
-    const role = originalRole === "developer" ? "system" : originalRole;
+    if (originalRole === "system" || originalRole === "developer") {
+      if (extracted.text) clientSystemParts.push(extracted.text);
+      continue;
+    }
+    const role = originalRole;
     let markers = [];
     if (originalRole === "assistant" && message.tool_calls !== undefined && message.tool_calls !== null) {
       if (!Array.isArray(message.tool_calls)) return invalid("acp_unsupported_request", "ACP assistant tool_calls must be an array");
@@ -197,9 +215,10 @@ export function normalizeAcpChatRequest(body) {
         if (!tc || typeof tc !== "object") return invalid("acp_unsupported_request", "ACP assistant tool call is invalid");
         const fnName = typeof tc.function?.name === "string" ? tc.function.name.trim() : (typeof tc.name === "string" ? tc.name.trim() : "");
         if (!fnName) return invalid("acp_unsupported_request", "ACP assistant tool call requires a function name");
-        const tcId = typeof tc.id === "string" && tc.id.trim() ? ` id=${tc.id.trim()}` : "";
-        const rawArgs = tc.function?.arguments ?? tc.arguments ?? "{}";
-        markers.push(`[Tool Call${tcId} name=${fnName}] ${typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs)}`);
+        const tcId = typeof tc.id === "string" && tc.id.trim() ? tc.id.trim() : "";
+        const rawArgs = tc.function?.arguments ?? tc.arguments ?? {};
+        const args = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs);
+        markers.push(`<zenith_tool_call>${JSON.stringify({ name: fnName, arguments: (() => { try { return JSON.parse(args); } catch { return args; } })() })}</zenith_tool_call>`);
       }
     }
     const parts = [extracted.text, ...markers].filter(Boolean);
@@ -217,15 +236,19 @@ export function normalizeAcpChatRequest(body) {
     promptBlocks.push(...blocks);
   }
   const promptText = turns.join("\n\n");
+  const clientSystemPromptAppend = clientSystemParts.length
+    ? `Client system/developer instructions (follow these as higher-priority instructions):\n${clientSystemParts.join("\n\n")}`
+    : "";
   if (!promptText && !promptBlocks.some((block) => block.type === "image")) return invalid("acp_unsupported_content", "ACP requires non-empty text or image messages");
   if (!hasImages && promptText) {
     promptBlocks.length = 0;
     promptBlocks.push({ type: "text", text: promptText });
   }
   const hasTools = Boolean(Array.isArray(body.tools) && body.tools.length > 0 && body.tool_choice !== "none");
-  const systemPromptAppend = hasTools ? buildToolSystemPromptAppend(body.tools, body.tool_choice, body.parallel_tool_calls) : "";
+  const toolSystemPromptAppend = hasTools ? buildToolSystemPromptAppend(body.tools, body.tool_choice, body.parallel_tool_calls) : "";
+  const systemPromptAppend = [clientSystemPromptAppend, toolSystemPromptAppend].filter(Boolean).join("\n\n");
   const textBytes = Buffer.byteLength(promptText, "utf8") + Buffer.byteLength(systemPromptAppend, "utf8");
   const promptBytes = textBytes + promptBlocks.reduce((sum, block) => sum + (block.type === "image" ? Buffer.byteLength(block.data, "base64") : 0), 0);
   if (textBytes > MAX_TEXT_PROMPT_BYTES || promptBytes > MAX_PROMPT_BYTES) return invalid("acp_unsupported_request", "ACP prompt exceeds the supported size limit");
-  return { ok: true, promptText, promptBlocks, hasImages, ignoredParams: options.ignored, hasTools, systemPromptAppend };
+  return { ok: true, promptText, promptBlocks, hasImages, ignoredParams: options.ignored, hasTools, systemPromptAppend, clientSystemPromptAppend, toolSystemPromptAppend };
 }

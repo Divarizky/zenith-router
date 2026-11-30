@@ -15,12 +15,14 @@ test("normalizes supported roles, text parts, reasoning and safe ignored fields"
     ],
   }), {
     ok: true,
-    promptText: "system: guide\n\nuser: one\ntwo",
-    promptBlocks: [{ type: "text", text: "system: guide\n\nuser: one\ntwo" }],
+    promptText: "user: one\ntwo",
+    promptBlocks: [{ type: "text", text: "user: one\ntwo" }],
     hasImages: false,
     ignoredParams: ["temperature"],
     hasTools: false,
-    systemPromptAppend: "",
+    systemPromptAppend: "Client system/developer instructions (follow these as higher-priority instructions):\nguide",
+    clientSystemPromptAppend: "Client system/developer instructions (follow these as higher-priority instructions):\nguide",
+    toolSystemPromptAppend: "",
   });
 });
 
@@ -94,8 +96,8 @@ test("accepts OpenAI tools, tool_choice, parallel_tool_calls, and serializes ass
   assert.match(res.systemPromptAppend, /get_weather/);
   assert.match(res.systemPromptAppend, /FORCED/);
   assert.match(res.systemPromptAppend, /At most one|at most one/i);
-  assert.match(res.promptText, /assistant: \[Tool Call id=call_1 name=get_weather\] \{"city":"Jakarta"\}/);
-  assert.match(res.promptText, /\[Tool Result id=call_1 name=get_weather\] \{"tempC":31\}/);
+  assert.match(res.promptText, /<zenith_tool_call>\{"name":"get_weather","arguments":\{"city":"Jakarta"\}\}<\/zenith_tool_call>/);
+  assert.match(res.promptText, /<zenith_tool_result id="call_1" name="get_weather">\{"tempC":31\}<\/zenith_tool_result>/);
 
   const disabledTools = normalizeAcpChatRequest({
     ...base,
@@ -105,4 +107,22 @@ test("accepts OpenAI tools, tool_choice, parallel_tool_calls, and serializes ass
   assert.equal(disabledTools.ok, true);
   assert.equal(disabledTools.hasTools, false);
   assert.equal(disabledTools.systemPromptAppend, "");
+});
+
+test("serializes client system messages for append metadata and bounds tool history", () => {
+  const result = normalizeAcpChatRequest({
+    ...base,
+    tools: [{ type: "function", function: { name: "x", parameters: { type: "object", properties: { value: { type: "string" } } } } }],
+    messages: [
+      { role: "system", content: "Use concise output." },
+      { role: "user", content: "go" },
+      { role: "assistant", content: null, tool_calls: [{ id: "c", function: { name: "x", arguments: { value: "a" } } }] },
+      { role: "tool", tool_call_id: "c", name: "x", content: "z".repeat(20_000) },
+    ],
+  });
+  assert.equal(result.ok, true);
+  assert.match(result.clientSystemPromptAppend, /Client system\/developer instructions/);
+  assert.match(result.promptText, /<zenith_tool_call>/);
+  assert.match(result.promptText, /truncated/);
+  assert.ok(result.promptText.length < 14_000);
 });

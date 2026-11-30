@@ -15,17 +15,48 @@ export function quotaErrorPayload(bucket, resetAt, now = Date.now()) {
   return { bucket, reset_at: reset ? new Date(reset).toISOString() : null, retry_after: reset ? Math.max(1, Math.ceil((reset - now) / 1000)) : 300 };
 }
 
+function usageNumber(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/** Map ACP usage fields and usage_update notifications into Zenith's usage shape. */
+export function mapAcpUsage(usage) {
+  if (!usage || typeof usage !== "object") return null;
+  const fields = ["inputTokens", "outputTokens", "thoughtTokens", "cachedReadTokens", "cachedWriteTokens"];
+  if (!fields.some((key) => typeof usage[key] === "number")) return null;
+  return {
+    inputTokens: usageNumber(usage.inputTokens),
+    outputTokens: usageNumber(usage.outputTokens),
+    reasoningTokens: usageNumber(usage.thoughtTokens),
+    cacheReadTokens: usageNumber(usage.cachedReadTokens),
+    cacheWriteTokens: usageNumber(usage.cachedWriteTokens),
+  };
+}
+
+function mergeUsage(current, next) {
+  if (!next) return current;
+  return {
+    inputTokens: Math.max(current?.inputTokens || 0, next.inputTokens || 0),
+    outputTokens: Math.max(current?.outputTokens || 0, next.outputTokens || 0),
+    reasoningTokens: Math.max(current?.reasoningTokens || 0, next.reasoningTokens || 0),
+    cacheReadTokens: Math.max(current?.cacheReadTokens || 0, next.cacheReadTokens || 0),
+    cacheWriteTokens: Math.max(current?.cacheWriteTokens || 0, next.cacheWriteTokens || 0),
+  };
+}
+
 export function createTurnCollector(sessionId) {
   const chunks = [];
   const thoughts = [];
   let nativeToolCall = false;
+  let usage = null;
   return { onUpdate(params) {
     const update = params?.update;
     if (params?.sessionId !== sessionId) return;
     if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") nativeToolCall = true;
+    if (update?.sessionUpdate === "usage_update") usage = mergeUsage(usage, mapAcpUsage(update.usage));
     if (update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") chunks.push(update.content.text);
     if (update?.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text" && typeof update.content.text === "string") thoughts.push(update.content.text);
-  }, resetText() { chunks.length = 0; }, text() { return chunks.join(""); }, reasoning() { return thoughts.join(""); }, sawNativeToolCall() { return nativeToolCall; } };
+  }, addUsage(value) { usage = mergeUsage(usage, mapAcpUsage(value)); }, resetText() { chunks.length = 0; }, resetNativeToolCall() { nativeToolCall = false; }, text() { return chunks.join(""); }, reasoning() { return thoughts.join(""); }, usage() { return usage; }, sawNativeToolCall() { return nativeToolCall; } };
 }
 
 /**

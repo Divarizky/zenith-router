@@ -1234,8 +1234,8 @@ test("tools bridge: passes _meta.antigravity.systemPrompt.append in session/new 
   const promptArgs = calls.find(([m]) => m === "prompt")?.[1];
   const promptText = promptArgs.prompt[0].text;
   assert.equal(promptText.includes("You have access to the following external tools."), false, "Should not prepend to promptText when _meta.antigravity.systemPrompt.append is supported");
-  assert.match(promptText, /\[Tool Call id=call_prev name=read_file\] \{"path":"a\.txt"\}/);
-  assert.match(promptText, /\[Tool Result id=call_prev name=read_file\] ok/);
+  assert.match(promptText, /<zenith_tool_call>\{"name":"read_file","arguments":\{"path":"a\.txt"\}\}<\/zenith_tool_call>/);
+  assert.match(promptText, /<zenith_tool_result id="call_prev" name="read_file">ok<\/zenith_tool_result>/);
 
   const json = await res.json();
   assert.equal(json.choices[0].finish_reason, "tool_calls");
@@ -1332,6 +1332,24 @@ test("ACP thought chunks are forwarded as reasoning_content and do not suppress 
   const { client: streamClient } = fakeToolsClient({ initialize: async () => ({ protocolVersion: 1 }), turns: [{ updates: [{ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "stream thought" } }, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } }] }] });
   const streamed = await executeAntigravityAcp({ body: { ...BODY, stream: true }, createClient: async () => streamClient });
   assert.match(await streamed.text(), /"reasoning_content":"stream thought"/);
+});
+
+test("ACP maps result usage and usage_update cache fields for both response modes", async () => {
+  await reset([TWO_PROFILES[0]]);
+  const usage = { inputTokens: 100, outputTokens: 20, thoughtTokens: 5, cachedReadTokens: 60, cachedWriteTokens: 3 };
+  const nonStream = fakeClient({ prompt: async () => ({ stopReason: "end_turn", usage }) });
+  const response = await executeAntigravityAcp({ body: BODY, createClient: async () => nonStream.client });
+  assert.equal(response.status, 200);
+  const first = getRecentUsage(1)[0];
+  assert.equal(first.cache_read_tokens, 60);
+  assert.equal(first.input_tokens, 100);
+  const stream = fakeClient({ prompt: async () => ({ stopReason: "end_turn", usage }) });
+  const streamed = await executeAntigravityAcp({ body: { ...BODY, stream: true }, createClient: async () => stream.client });
+  assert.equal(streamed.status, 200);
+  await streamed.text();
+  await new Promise((resolve) => setImmediate(resolve));
+  const rows = getRecentUsage(2);
+  assert.equal(rows[0].cache_read_tokens, 60);
 });
 
 test("ACP tracks live topology and records estimated usage for non-stream and stream turns", async () => {

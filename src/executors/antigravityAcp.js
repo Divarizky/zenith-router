@@ -12,7 +12,7 @@ import {
 } from "../services/antigravityAcp/catalog.js";
 import { normalizeEffort } from "../services/antigravityAcp/thinking.js";
 import { openAcpSession, selectModel } from "../services/antigravityAcp/session.js";
-import { mapStopReason, createTurnCollector, parseZenithToolCalls, createToolCallStreamParser } from "../services/antigravityAcp/response.js";
+import { mapStopReason, createTurnCollector, parseZenithToolCalls, createToolCallStreamParser, mapAcpUsage } from "../services/antigravityAcp/response.js";
 import { bucketForModel } from "../services/antigravityAcp/buckets.js";
 import { maybeAutoSwitchOnLimit, getActiveAntigravityAcpAccountId } from "../services/antigravityAcp/policy.js";
 import { getAntigravityAcpBucketLimits, acquireAntigravityAcpAccountSlot } from "../services/antigravityAcp/profiles.js";
@@ -58,6 +58,21 @@ function appendTextFromUpdate(params) {
   return "";
 }
 
+function mergeAcpUsage(current, next) {
+  if (!next) return current;
+  return {
+    inputTokens: Math.max(current?.inputTokens || 0, next.inputTokens || 0),
+    outputTokens: Math.max(current?.outputTokens || 0, next.outputTokens || 0),
+    reasoningTokens: Math.max(current?.reasoningTokens || 0, next.reasoningTokens || 0),
+    cacheReadTokens: Math.max(current?.cacheReadTokens || 0, next.cacheReadTokens || 0),
+    cacheWriteTokens: Math.max(current?.cacheWriteTokens || 0, next.cacheWriteTokens || 0),
+  };
+}
+
+function needsToolCorrection({ hasTools, stopReason, malformed, sawNativeToolCall, toolCallCount, text }) {
+  return hasTools && stopReason === "end_turn" && toolCallCount === 0 && (malformed || (sawNativeToolCall && !String(text || "").trim()));
+}
+
 async function notifyCancel(client, sessionId) {
   try { await client.cancel({ sessionId }); } catch {}
 }
@@ -87,6 +102,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   let reasoningText = "";
   let toolCallText = "";
   let usageRecorded = false;
+  let acpUsage = null;
   let consumerCancelled = false;
   let promptDispatched = false;
   let turnError = null;
@@ -114,7 +130,8 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
     usageRecorded = true;
     const output = `${outputText}\n${reasoningText}\n${toolCallText}`;
     if (!promptDispatched && !output) return;
-    recordUsage({ provider: "antigravity", model: body.model, inputTokens, outputTokens: estimateTokens(output), durationMs: Date.now() - startTime, estimated: true });
+    const usage = acpUsage;
+    recordUsage({ provider: "antigravity", model: body.model, inputTokens: usage?.inputTokens || inputTokens, outputTokens: usage?.outputTokens || estimateTokens(output), cacheReadTokens: usage?.cacheReadTokens || 0, cacheWriteTokens: usage?.cacheWriteTokens || 0, reasoningTokens: usage?.reasoningTokens || estimateTokens(reasoningText), durationMs: Date.now() - startTime, estimated: !usage });
   };
   const releaseOnce = (options) => {
     if (releaseCalled) return;
@@ -216,6 +233,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
       unsubscribe = typeof client.onUpdate === "function" ? client.onUpdate((params) => {
         if (params?.sessionId !== sessionId || settled || consumerCancelled || overflowed) return;
         const update = params?.update;
+        if (update?.sessionUpdate === "usage_update") acpUsage = mergeAcpUsage(acpUsage, mapAcpUsage(update.usage));
         if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") sawNativeToolCall = true;
         if (update?.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text" && typeof update.content.text === "string") {
           const thoughtText = update.content.text;
@@ -224,7 +242,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
         }
         let text = appendTextFromUpdate(params);
         if (!text) return;
-        emittedMessageText = true;
+        if (update?.sessionUpdate === "agent_message_chunk" && text.trim()) emittedMessageText = true;
         if (quotaPrefixBuffer || quotaPrefix.startsWith(text) || text.startsWith(quotaPrefix)) {
           quotaPrefixBuffer += text;
           const bufferedQuota = parseAntigravityQuotaMessage(quotaPrefixBuffer);
@@ -252,14 +270,17 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
         try {
           promptDispatched = true;
           let result = await client.prompt({ sessionId, prompt: body.promptBlocks });
+          acpUsage = mergeAcpUsage(acpUsage, mapAcpUsage(result?.usage));
           if (consumerCancelled || settled || overflowed) return;
           if (toolParser) {
             toolParser.flush();
             if (overflowed || settled || consumerCancelled) return;
           }
-          if (hasTools && result?.stopReason === "end_turn" && (malformedToolCall || (sawNativeToolCall && !emittedMessageText && toolCallCount === 0)) && !signal?.aborted) {
+          if (needsToolCorrection({ hasTools, stopReason: result?.stopReason, malformed: malformedToolCall, sawNativeToolCall, toolCallCount, text: outputText }) && !signal?.aborted) {
             malformedToolCall = false;
+            emittedMessageText = false;
             result = await client.prompt({ sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output exactly one valid tool call using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text. Do not emit malformed or unclosed tool-call tags.' }] });
+            acpUsage = mergeAcpUsage(acpUsage, mapAcpUsage(result?.usage));
             if (consumerCancelled || settled || overflowed) return;
             if (malformedToolCall || (sawNativeToolCall && !emittedMessageText && toolCallCount === 0)) {
               finishError(malformedToolCall ? "acp_malformed_tool_call" : "acp_empty_tool_turn", malformedToolCall ? "ACP returned a malformed tool call after the corrective prompt" : "ACP returned an empty native-tool turn after the corrective prompt");
@@ -597,8 +618,9 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       maybeAutoSwitchOnLimit({ accountId: ready.accountId, bucket: ready.bucket, resetAt: quota.resetAt });
       return quotaError(ready.accountId, ready.bucket, quota.resetAt);
     }
-    if (hasTools && stopReason === "end_turn" && (parsed.malformed || (collector.sawNativeToolCall() && !text && parsed.toolCalls.length === 0))) {
+    if (needsToolCorrection({ hasTools, stopReason, malformed: parsed.malformed, sawNativeToolCall: collector.sawNativeToolCall(), toolCallCount: parsed.toolCalls.length, text }) && !signal?.aborted) {
       collector.resetText();
+      collector.resetNativeToolCall();
       result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output exactly one valid tool call using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text. Do not emit malformed or unclosed tool-call tags.' }] });
       if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
       stopReason = result?.stopReason;
@@ -629,14 +651,17 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         finalFinishReason = "tool_calls";
       }
     }
+    const acpUsage = mergeAcpUsage(collector.usage(), mapAcpUsage(result?.usage));
     recordUsage({
       provider: "antigravity",
       model: body.model,
-      inputTokens,
-      outputTokens: estimateTokens(`${text}\n${collector.reasoning()}\n${JSON.stringify(parsed.toolCalls || [])}`),
-      reasoningTokens: estimateTokens(collector.reasoning()),
+      inputTokens: acpUsage?.inputTokens || inputTokens,
+      outputTokens: acpUsage?.outputTokens || estimateTokens(`${text}\n${collector.reasoning()}\n${JSON.stringify(parsed.toolCalls || [])}`),
+      cacheReadTokens: acpUsage?.cacheReadTokens || 0,
+      cacheWriteTokens: acpUsage?.cacheWriteTokens || 0,
+      reasoningTokens: acpUsage?.reasoningTokens || estimateTokens(collector.reasoning()),
       durationMs: Date.now() - startTime,
-      estimated: true,
+      estimated: !acpUsage,
     });
     return new Response(JSON.stringify({
       id: `chatcmpl-acp-${randomUUID()}`,

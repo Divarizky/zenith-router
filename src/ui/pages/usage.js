@@ -91,7 +91,7 @@ function renderTopologyPane(topology) {
   const dataJson = escapeHtml(JSON.stringify(topology));
   const linkedLabel = `${topology.linkedCount ?? 0}/${topology.totalCount ?? 0} LINKED`;
   const cacheLabel = topology.cachePercent == null
-    ? "84.2% HIT"
+    ? "Belum ada data"
     : `${topology.cachePercent.toFixed(1)}% HIT`;
   return `
     <div class="topology-wrap" data-topology='${dataJson}' data-logo="/logo.png">

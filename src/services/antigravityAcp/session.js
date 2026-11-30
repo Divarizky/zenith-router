@@ -45,22 +45,31 @@ export async function openAcpSession(
 /** Select the requested model and, when dynamically exposed, its thinking level. */
 export async function selectModel(client, session, catalog, resolved) {
   const { entry, level } = resolved;
+  const requestedLevel = level || entry.defaultLevel || null;
+  const selectFailure = (result, label) => {
+    if (result === undefined || result === null) throw Object.assign(new Error(`${label} returned no result`), { code: "ACP_MODEL_SELECT_FAILED" });
+    return result;
+  };
   const variantId = level && entry.variants?.[level];
   const modelOptions = flattenSelectOptions(session.configOptions?.find((o) => o?.id === catalog.configId)?.options);
   const value = catalog.method === "config_option"
     ? (variantId && modelOptions.some((o) => (o?.value ?? o?.id ?? o?.modelId) === variantId) ? variantId : (entry.selectValue || entry.id))
     : (variantId || entry.id);
   if (catalog.method === "legacy" && typeof client.setModel === "function") {
-    return client.setModel({ sessionId: session.sessionId, modelId: value });
+    return selectFailure(await client.setModel({ sessionId: session.sessionId, modelId: value }), "model selection");
   }
   if (catalog.method === "config_option" && typeof client.setConfigOption === "function") {
-    const result = await client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value });
+    const result = selectFailure(await client.setConfigOption({ sessionId: session.sessionId, configId: catalog.configId, value }), "model selection");
     const options = result?.configOptions || session.configOptions || [];
     const thought = options.find((o) => o && (o.category === "thought_level" || o.category === "thinking_level" || o.id === "thought_level" || o.id === "thinking_level"));
     const values = (thought?.options || []).flatMap((o) => Array.isArray(o.options) ? o.options : [o]).map((o) => String(o?.value ?? o?.id ?? "").toLowerCase());
-    if (level && thought && values.includes(level.toLowerCase())) {
-      const thinkingResult = await client.setConfigOption({ sessionId: session.sessionId, configId: thought.id || catalog.thinkingConfigId || "thinking_level", value: level });
-      return { ...thinkingResult, selectedModelValue: value };
+    if (thought && values.length) {
+      const configuredDefault = typeof thought.currentValue === "string" ? thought.currentValue.toLowerCase() : null;
+      const target = requestedLevel || configuredDefault || (values.includes("medium") ? "medium" : values[0]);
+      const selectedThinking = values.includes(target.toLowerCase()) ? target : (values.includes("medium") ? "medium" : values[0]);
+      if (!selectedThinking) throw Object.assign(new Error("thinking level is unavailable"), { code: "ACP_THINKING_SELECT_FAILED" });
+      const thinkingResult = selectFailure(await client.setConfigOption({ sessionId: session.sessionId, configId: thought.id || catalog.thinkingConfigId || "thinking_level", value: selectedThinking }), "thinking selection");
+      return { ...thinkingResult, selectedModelValue: value, selectedThinkingLevel: selectedThinking };
     }
     return { ...result, selectedModelValue: value };
   }

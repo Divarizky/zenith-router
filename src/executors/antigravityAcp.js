@@ -107,6 +107,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   let emittedMessageText = false;
   let sawNativeToolCall = false;
   let outputText = "";
+  let emittedToolCalls = [];
   let reasoningText = "";
   let toolCallText = "";
   let usageRecorded = false;
@@ -196,6 +197,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           malformedToolCall = true;
         },
         onToolCall(toolCall) {
+          emittedToolCalls.push({ name: toolCall.function.name, arguments: (() => { try { return JSON.parse(toolCall.function.arguments); } catch { return toolCall.function.arguments; } })() });
           const idx = toolCallCount++;
           const delta = {
             tool_calls: [{
@@ -322,7 +324,10 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           if (sessionCache) {
             rememberPooledAcpSession(sessionCache.entry, {
               ...sessionCache,
-              messageHashes: sessionCache.baseMessages.map(hashPooledAcpValue), assistantHash: hashPooledAcpValue({ role: "assistant", content: outputText }),
+              messageHashes: sessionCache.baseMessages.map(hashPooledAcpValue),
+              assistantText: outputText,
+              assistantToolCalls: emittedToolCalls,
+              assistantHash: hashPooledAcpValue({ role: "assistant", content: outputText }),
             });
           }
           finish(`${sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}data: [DONE]\n\n`);
@@ -439,7 +444,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
     let releaseSlot = null;
     let cachedSession = null;
     let sessionCacheKey = null;
-    const sessionReuseAllowed = Boolean(clientSession?.key && ["header", "body"].includes(clientSession.source));
+    const sessionReuseAllowed = Boolean(clientSession && (clientSession.source === "header" || clientSession.source === "body" || clientSession.source === "apikey" || clientSession.source == null));
     const systemPromptHash = hashPooledAcpValue({ systemPromptAppend, clientSystemPromptAppend });
     try {
       const provider = getProvider("antigravity") || getProvider("antigravity-acp");
@@ -527,7 +532,8 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
         learnAntigravityAcpModelThinking(profile.id, entry.id, selectResult.configOptions);
       }
       if (poolLease && sessionReuseAllowed) {
-        sessionCacheKey = `${profile.id}:${profile.workerId}:${binding?.generation ?? ""}:${clientSession.key}:${entry.id}:${level || entry.defaultLevel || "none"}:${systemPromptHash}`;
+        const clientSessionKey = clientSession.key || "anonymous";
+        sessionCacheKey = `${profile.id}:${profile.workerId}:${binding?.generation ?? ""}:${clientSessionKey}:${entry.id}:${level || entry.defaultLevel || "none"}:${systemPromptHash}:${session.sessionId}`;
       }
 
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
@@ -544,7 +550,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
         thinkingLevel: level || "none",
         systemPromptAppliedViaMeta,
         promptCapabilities: session.promptCapabilities || poolLease?.promptCapabilities,
-        sessionCache: sessionReuseAllowed && poolLease ? { entry: poolLease.entry, key: sessionCacheKey, session, catalog, clientSessionKey: clientSession.key, clientSessionSource: clientSession.source, requestedModel, requestedEffort, systemPromptHash, messageHashes: cachedSession?.messageHashes || [], assistantHash: cachedSession?.assistantHash || null } : null,
+        sessionCache: sessionReuseAllowed && poolLease ? { entry: poolLease.entry, key: sessionCacheKey, session, catalog, clientSessionKey: clientSession.key || "anonymous", clientSessionSource: clientSession.source ?? null, requestedModel, requestedEffort, systemPromptHash, messageHashes: cachedSession?.messageHashes || [], assistantHash: cachedSession?.assistantHash || null, assistantText: cachedSession?.assistantText ?? null, assistantToolCalls: cachedSession?.assistantToolCalls || [] } : null,
         reusedSession: Boolean(cachedSession),
       };
       keepClient = true;
@@ -701,7 +707,10 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
       rememberPooledAcpSession(ready.poolLease.entry, {
         ...ready.sessionCache,
         baseMessages: body.messages,
-        messageHashes: body.messages.map(hashPooledAcpValue), assistantHash: hashPooledAcpValue(message),
+        messageHashes: body.messages.map(hashPooledAcpValue),
+        assistantText: typeof message.content === "string" ? message.content : "",
+        assistantToolCalls: message.tool_calls || [],
+        assistantHash: hashPooledAcpValue(message),
       });
     }
     recordUsage({

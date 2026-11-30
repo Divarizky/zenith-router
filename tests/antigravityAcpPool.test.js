@@ -48,6 +48,46 @@ test("session reuse requires header/body identity and sends only the delta after
   await drainPool();
 });
 
+test("apikey and anonymous sessions require an assistant boundary before reusing and return only the next delta", async () => {
+  await setup();
+  const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });
+  const firstMessages = [{ role: "user", content: "Hi" }];
+  const common = { session: { sessionId: "apikey-s1" }, requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messageHashes: firstMessages.map(hashPooledAcpValue), assistantText: "Hello", assistantToolCalls: [] };
+  rememberPooledAcpSession(lease.entry, { key: "apikey-session", ...common, clientSessionKey: "apikey:key-1", clientSessionSource: "apikey" });
+  rememberPooledAcpSession(lease.entry, { key: "anonymous-session", ...common, session: { sessionId: "anonymous-s1" }, clientSessionKey: "anonymous", clientSessionSource: null });
+  for (const clientSession of [{ key: "apikey:key-1", source: "apikey" }, { key: null, source: null }]) {
+    const match = findPooledAcpSession(lease.entry, { clientSession, requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messages: [...firstMessages, { role: "assistant", content: "Hello" }, { role: "user", content: "next" }] });
+    assert.ok(match);
+    assert.equal(match.matchedPrefixLen, 2);
+    assert.deepEqual(match.session.sessionId, clientSession.source === "apikey" ? "apikey-s1" : "anonymous-s1");
+  }
+  await releasePooledAcpClient(lease);
+  await drainPool();
+});
+
+test("same initial prompt on an API key never crosses a conversation without a matching assistant reply", async () => {
+  await setup();
+  const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });
+  const firstMessages = [{ role: "user", content: "Hi" }];
+  rememberPooledAcpSession(lease.entry, { key: "session-a", session: { sessionId: "s-a" }, clientSessionKey: "apikey:key-1", clientSessionSource: "apikey", requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messageHashes: firstMessages.map(hashPooledAcpValue), assistantText: "answer-a", assistantToolCalls: [] });
+  const match = findPooledAcpSession(lease.entry, { clientSession: { key: "apikey:key-1", source: "apikey" }, requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messages: [...firstMessages, { role: "assistant", content: "answer-b" }, { role: "user", content: "next" }] });
+  assert.equal(match, null);
+  await releasePooledAcpClient(lease);
+  await drainPool();
+});
+
+test("tool-call assistant boundaries ignore IDs and null versus empty content", async () => {
+  await setup();
+  const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });
+  const firstMessages = [{ role: "user", content: "Use the tool" }];
+  rememberPooledAcpSession(lease.entry, { key: "tool-session", session: { sessionId: "tool-s1" }, clientSessionKey: "apikey:key-1", clientSessionSource: "apikey", requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messageHashes: firstMessages.map(hashPooledAcpValue), assistantText: "", assistantToolCalls: [{ name: "lookup", arguments: '{"count":1,"query":"value"}' }] });
+  const match = findPooledAcpSession(lease.entry, { clientSession: { key: "apikey:key-1", source: "apikey" }, requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messages: [...firstMessages, { role: "assistant", content: null, tool_calls: [{ id: "client-id", type: "function", function: { name: "lookup", arguments: '{"query":"value","count":1}' } }] }, { role: "tool", tool_call_id: "client-id", content: "result" }] });
+  assert.ok(match);
+  assert.equal(match.matchedPrefixLen, 2);
+  await releasePooledAcpClient(lease);
+  await drainPool();
+});
+
 test("model, thinking effort, system prompt, and edited history do not reuse a cached session", async () => {
   await setup();
   const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });

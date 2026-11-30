@@ -43,22 +43,64 @@ function touchSession(entry, key, session) {
   entry.sessions.set(key, session);
 }
 
+function normalizedToolCall(call) {
+  const name = typeof call?.function?.name === "string" ? call.function.name.trim()
+    : typeof call?.name === "string" ? call.name.trim() : "";
+  const rawArguments = call?.function?.arguments ?? call?.arguments ?? {};
+  let argumentsValue = rawArguments;
+  if (typeof rawArguments === "string") {
+    try { argumentsValue = JSON.parse(rawArguments); } catch { argumentsValue = rawArguments; }
+  }
+  return { name, arguments: argumentsValue };
+}
+
+function canonicalValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalValue(value[key])]));
+  return value;
+}
+
+function toolCallsMatch(nextCalls, assistantToolCalls) {
+  if (!Array.isArray(nextCalls) || !Array.isArray(assistantToolCalls) || nextCalls.length !== assistantToolCalls.length) return false;
+  return nextCalls.every((call, index) => hashPooledAcpValue(canonicalValue(normalizedToolCall(call))) === hashPooledAcpValue(canonicalValue(normalizedToolCall(assistantToolCalls[index]))));
+}
+
+function assistantMessageMatches(next, session) {
+  if (next?.role !== "assistant") return false;
+  if (Array.isArray(session.assistantToolCalls) && session.assistantToolCalls.length > 0) {
+    return toolCallsMatch(next.tool_calls, session.assistantToolCalls);
+  }
+  if (typeof session.assistantText === "string") return String(next.content ?? "").trim() === session.assistantText.trim();
+  return !session.assistantHash || hashPooledAcpValue(next) === session.assistantHash;
+}
+
 /** Find an isolated conversation session whose prior messages are a prefix. */
 export function findPooledAcpSession(entry, { clientSession, requestedModel, requestedEffort, systemPromptHash, messages } = {}) {
-  if (!entry?.sessions || !clientSession?.key || !["header", "body"].includes(clientSession.source)) return null;
+  if (!entry?.sessions || !clientSession || !Array.isArray(messages)) return null;
+  const source = clientSession.source ?? null;
+  const clientSessionKey = clientSession.key ?? "anonymous";
+  const strictTranscript = source !== "header" && source !== "body";
   const messageHashes = messages.map(hashPooledAcpValue);
+  let best = null;
   for (const [key, session] of [...entry.sessions]) {
-    if (session.clientSessionKey !== clientSession.key || session.clientSessionSource !== clientSession.source) continue;
+    if (session.clientSessionKey !== clientSessionKey || session.clientSessionSource !== source) continue;
     if (session.requestedModel !== requestedModel || session.requestedEffort !== requestedEffort || session.systemPromptHash !== systemPromptHash) continue;
+    if (strictTranscript && messageHashes.length <= session.messageHashes.length) continue;
     if (session.messageHashes.length > messageHashes.length) continue;
     if (!session.messageHashes.every((hash, index) => hash === messageHashes[index])) continue;
     let matchedPrefixLen = session.messageHashes.length;
     const next = messages[matchedPrefixLen];
-    if (next?.role === "assistant" && (!session.assistantHash || hashPooledAcpValue(next) === session.assistantHash)) matchedPrefixLen++;
-    touchSession(entry, key, session);
-    return { key, ...session, matchedPrefixLen };
+    if (strictTranscript) {
+      if (!assistantMessageMatches(next, session)) continue;
+      matchedPrefixLen++;
+    } else if (assistantMessageMatches(next, session)) {
+      matchedPrefixLen++;
+    }
+    if (!best || matchedPrefixLen > best.matchedPrefixLen) best = { key, ...session, matchedPrefixLen };
   }
-  return null;
+  if (!best) return null;
+  touchSession(entry, best.key, entry.sessions.get(best.key));
+  return best;
 }
 
 /** Remember a successful ACP turn, evicting the least-recently-used session. */

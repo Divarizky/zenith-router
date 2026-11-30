@@ -371,7 +371,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
 
   const normalized = normalizeAcpChatRequest(body);
   if (!normalized.ok) return openAiError(normalized.message, normalized.type, normalized.code, normalized.status);
-  const { promptText, promptBlocks, hasImages, ignoredParams, hasTools, systemPromptAppend } = normalized;
+  const { promptText, promptBlocks, hasImages, ignoredParams, hasTools, systemPromptAppend, clientSystemPromptAppend } = normalized;
   const inputTokens = estimateTokens(body?.messages) || estimateTokens(promptText);
 
   if (body?.reasoning_effort !== undefined) {
@@ -440,7 +440,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
     let cachedSession = null;
     let sessionCacheKey = null;
     const sessionReuseAllowed = Boolean(clientSession?.key && ["header", "body"].includes(clientSession.source));
-    const systemPromptHash = hashPooledAcpValue(systemPromptAppend);
+    const systemPromptHash = hashPooledAcpValue({ systemPromptAppend, clientSystemPromptAppend });
     try {
       const provider = getProvider("antigravity") || getProvider("antigravity-acp");
       releaseSlot = await acquireAntigravityAcpAccountSlot(profile.id, { cap: resolveProviderConcurrency("antigravity") ?? resolveProviderConcurrency("antigravity-acp") ?? provider?.concurrency ?? 1, timeoutMs: provider?.queueTimeoutMs || 120000, signal });

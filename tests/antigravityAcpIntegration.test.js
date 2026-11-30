@@ -1218,6 +1218,7 @@ test("tools bridge: passes _meta.antigravity.systemPrompt.append in session/new 
       tools,
       tool_choice: "auto",
       messages: [
+        { role: "system", content: "Use concise output." },
         { role: "user", content: "Read README.md" },
         { role: "assistant", content: null, tool_calls: [{ id: "call_prev", type: "function", function: { name: "read_file", arguments: '{"path":"a.txt"}' } }] },
         { role: "tool", tool_call_id: "call_prev", name: "read_file", content: "ok" },
@@ -1230,9 +1231,11 @@ test("tools bridge: passes _meta.antigravity.systemPrompt.append in session/new 
   const newSessionArgs = calls.find(([m]) => m === "newSession")?.[1];
   assert.match(newSessionArgs?._meta?.antigravity?.systemPrompt?.append || "", /<zenith_tool_call>/);
   assert.match(newSessionArgs?._meta?.antigravity?.systemPrompt?.append || "", /read_file/);
+  assert.equal(newSessionArgs?._meta?.antigravity?.systemPrompt?.append?.includes("Use concise output."), false);
 
   const promptArgs = calls.find(([m]) => m === "prompt")?.[1];
   const promptText = promptArgs.prompt[0].text;
+  assert.match(promptText, /^<client_instructions>\nUse concise output\.\n<\/client_instructions>\n\nuser: Read README\.md/);
   assert.equal(promptText.includes("You have access to the following external tools."), false, "Should not prepend to promptText when _meta.antigravity.systemPrompt.append is supported");
   assert.match(promptText, /<zenith_tool_call>\{"name":"read_file","arguments":\{"path":"a\.txt"\}\}<\/zenith_tool_call>/);
   assert.match(promptText, /<zenith_tool_result id="call_prev" name="read_file">ok<\/zenith_tool_result>/);

@@ -52,11 +52,13 @@ test("model, thinking effort, system prompt, and edited history do not reuse a c
   await setup();
   const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });
   const messages = [{ role: "user", content: "one" }];
-  rememberPooledAcpSession(lease.entry, { key: "session-key", session: { sessionId: "s1" }, clientSessionKey: "conversation-1", clientSessionSource: "body", requestedModel: "flash", requestedEffort: "medium", systemPromptHash: hashPooledAcpValue("system"), messageHashes: messages.map(hashPooledAcpValue), assistantHash: null });
-  const base = { clientSession: { key: "conversation-1", source: "body" }, systemPromptHash: hashPooledAcpValue("system"), messages };
+  const promptA = { systemPromptAppend: "tool rules", clientSystemPromptAppend: "<client_instructions>one</client_instructions>" };
+  const promptB = { ...promptA, clientSystemPromptAppend: "<client_instructions>two</client_instructions>" };
+  rememberPooledAcpSession(lease.entry, { key: "session-key", session: { sessionId: "s1" }, clientSessionKey: "conversation-1", clientSessionSource: "body", requestedModel: "flash", requestedEffort: "medium", systemPromptHash: hashPooledAcpValue(promptA), messageHashes: messages.map(hashPooledAcpValue), assistantHash: null });
+  const base = { clientSession: { key: "conversation-1", source: "body" }, systemPromptHash: hashPooledAcpValue(promptA), messages };
   assert.equal(findPooledAcpSession(lease.entry, { ...base, requestedModel: "pro", requestedEffort: "medium" }), null);
   assert.equal(findPooledAcpSession(lease.entry, { ...base, requestedModel: "flash", requestedEffort: "high" }), null);
-  assert.equal(findPooledAcpSession(lease.entry, { ...base, requestedModel: "flash", requestedEffort: "medium", systemPromptHash: hashPooledAcpValue("changed") }), null);
+  assert.equal(findPooledAcpSession(lease.entry, { ...base, requestedModel: "flash", requestedEffort: "medium", systemPromptHash: hashPooledAcpValue(promptB) }), null);
   assert.equal(findPooledAcpSession(lease.entry, { ...base, requestedModel: "flash", requestedEffort: "medium", messages: [{ role: "user", content: "edited" }] }), null);
   await releasePooledAcpClient(lease);
   await drainPool();

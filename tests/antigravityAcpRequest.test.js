@@ -15,13 +15,13 @@ test("normalizes supported roles, text parts, reasoning and safe ignored fields"
     ],
   }), {
     ok: true,
-    promptText: "user: one\ntwo",
-    promptBlocks: [{ type: "text", text: "user: one\ntwo" }],
+    promptText: "<client_instructions>\nguide\n</client_instructions>\n\nuser: one\ntwo",
+    promptBlocks: [{ type: "text", text: "<client_instructions>\nguide\n</client_instructions>\n\nuser: one\ntwo" }],
     hasImages: false,
     ignoredParams: ["temperature"],
     hasTools: false,
-    systemPromptAppend: "Client system/developer instructions (follow these as higher-priority instructions):\nguide",
-    clientSystemPromptAppend: "Client system/developer instructions (follow these as higher-priority instructions):\nguide",
+    systemPromptAppend: "",
+    clientSystemPromptAppend: "<client_instructions>\nguide\n</client_instructions>",
     toolSystemPromptAppend: "",
   });
 });
@@ -90,6 +90,7 @@ test("accepts OpenAI tools, tool_choice, parallel_tool_calls, and serializes ass
   assert.equal(res.ok, true);
   assert.equal(res.hasTools, true);
   assert.deepEqual(res.ignoredParams, []);
+  assert.equal(res.systemPromptAppend, res.toolSystemPromptAppend);
   assert.match(res.systemPromptAppend, /DISABLED and will ALWAYS fail or be denied/);
   assert.match(res.systemPromptAppend, /NEVER invoke any built-in\/native tool/);
   assert.match(res.systemPromptAppend, /<zenith_tool_call>/);
@@ -109,7 +110,7 @@ test("accepts OpenAI tools, tool_choice, parallel_tool_calls, and serializes ass
   assert.equal(disabledTools.systemPromptAppend, "");
 });
 
-test("serializes client system messages for append metadata and bounds tool history", () => {
+test("serializes client system messages in prompt blocks and bounds tool history", () => {
   const result = normalizeAcpChatRequest({
     ...base,
     tools: [{ type: "function", function: { name: "x", parameters: { type: "object", properties: { value: { type: "string" } } } } }],
@@ -121,7 +122,9 @@ test("serializes client system messages for append metadata and bounds tool hist
     ],
   });
   assert.equal(result.ok, true);
-  assert.match(result.clientSystemPromptAppend, /Client system\/developer instructions/);
+  assert.equal(result.systemPromptAppend, result.toolSystemPromptAppend);
+  assert.match(result.clientSystemPromptAppend, /^<client_instructions>\nUse concise output\.\n<\/client_instructions>$/);
+  assert.match(result.promptText, /^<client_instructions>[\s\S]*<\/client_instructions>\n\nuser: go/);
   assert.match(result.promptText, /<zenith_tool_call>/);
   assert.match(result.promptText, /truncated/);
   assert.ok(result.promptText.length < 14_000);

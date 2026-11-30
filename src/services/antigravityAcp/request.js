@@ -235,18 +235,21 @@ export function normalizeAcpChatRequest(body) {
     }
     promptBlocks.push(...blocks);
   }
-  const promptText = turns.join("\n\n");
   const clientSystemPromptAppend = clientSystemParts.length
-    ? `Client system/developer instructions (follow these as higher-priority instructions):\n${clientSystemParts.join("\n\n")}`
+    ? `<client_instructions>\n${clientSystemParts.join("\n\n")}\n</client_instructions>`
     : "";
+  const turnText = turns.join("\n\n");
+  const promptText = [clientSystemPromptAppend, turnText].filter(Boolean).join("\n\n");
   if (!promptText && !promptBlocks.some((block) => block.type === "image")) return invalid("acp_unsupported_content", "ACP requires non-empty text or image messages");
   if (!hasImages && promptText) {
     promptBlocks.length = 0;
     promptBlocks.push({ type: "text", text: promptText });
+  } else if (clientSystemPromptAppend) {
+    promptBlocks.unshift({ type: "text", text: clientSystemPromptAppend });
   }
   const hasTools = Boolean(Array.isArray(body.tools) && body.tools.length > 0 && body.tool_choice !== "none");
   const toolSystemPromptAppend = hasTools ? buildToolSystemPromptAppend(body.tools, body.tool_choice, body.parallel_tool_calls) : "";
-  const systemPromptAppend = [clientSystemPromptAppend, toolSystemPromptAppend].filter(Boolean).join("\n\n");
+  const systemPromptAppend = toolSystemPromptAppend;
   const textBytes = Buffer.byteLength(promptText, "utf8") + Buffer.byteLength(systemPromptAppend, "utf8");
   const promptBytes = textBytes + promptBlocks.reduce((sum, block) => sum + (block.type === "image" ? Buffer.byteLength(block.data, "base64") : 0), 0);
   if (textBytes > MAX_TEXT_PROMPT_BYTES || promptBytes > MAX_PROMPT_BYTES) return invalid("acp_unsupported_request", "ACP prompt exceeds the supported size limit");

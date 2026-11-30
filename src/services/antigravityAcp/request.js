@@ -1,4 +1,5 @@
-const MAX_PROMPT_BYTES = 2 * 1024 * 1024;
+const MAX_TEXT_PROMPT_BYTES = 2 * 1024 * 1024;
+const MAX_PROMPT_BYTES = 20 * 1024 * 1024;
 const ACCEPTED_FIELDS = new Set([
   "model", "messages", "stream", "stream_options", "reasoning_effort", "reasoning",
   "tools", "tool_choice", "parallel_tool_calls",
@@ -73,21 +74,57 @@ function supportedOptions(body) {
   return { ok: true, ignored };
 }
 
-function extractMessageText(content) {
-  if (content === null || content === undefined || content === "") return { ok: true, text: "" };
-  if (typeof content === "string") return { ok: true, text: content.trim() };
-  if (Array.isArray(content)) {
-    const parts = [];
-    for (const part of content) {
-      if (!part || typeof part !== "object") continue;
-      if (["image_url", "input_image", "input_audio", "file"].includes(part.type)) {
-        return invalid("acp_unsupported_content", `ACP does not support ${part.type} message content`);
-      }
-      if ((part.type === "text" || part.type === "input_text") && typeof part.text === "string") parts.push(part.text);
-    }
-    return { ok: true, text: parts.join("\n").trim() };
+function parseImageBlock(part) {
+  const source = typeof part.image_url === "string" ? part.image_url : part.image_url?.url || part.url;
+  if (typeof source !== "string" || !source.trim()) {
+    return invalid("acp_unsupported_content", `ACP ${part.type} content requires a non-empty base64 image data URI`);
   }
-  return invalid("acp_unsupported_content", "ACP supports only plain-text message content");
+  const match = /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\\s]+)$/i.exec(source.trim());
+  if (!match) {
+    return invalid("acp_unsupported_content", "ACP image content must be a base64 data:image/* URI; external URLs are not supported");
+  }
+  const mimeType = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
+  const cleanBase64 = match[2].replace(/\\s/g, "");
+  if (!cleanBase64 || cleanBase64.length % 4 === 1) {
+    return invalid("acp_unsupported_content", "ACP image content contains invalid or empty base64 data");
+  }
+  const decoded = Buffer.from(cleanBase64, "base64");
+  if (!decoded.length || decoded.toString("base64").replace(/=+$/, "") !== cleanBase64.replace(/=+$/, "")) {
+    return invalid("acp_unsupported_content", "ACP image content contains invalid base64 data");
+  }
+  return { ok: true, block: { type: "image", data: cleanBase64, mimeType } };
+}
+
+function extractMessageParts(content) {
+  if (content === null || content === undefined || content === "") return { ok: true, text: "", blocks: [], hasImage: false };
+  if (typeof content === "string") {
+    const text = content.trim();
+    return { ok: true, text, blocks: text ? [{ type: "text", text }] : [], hasImage: false };
+  }
+  if (!Array.isArray(content)) return invalid("acp_unsupported_content", "ACP supports only text and base64 image message content");
+  const textParts = [];
+  const blocks = [];
+  let hasImage = false;
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    if (part.type === "image_url" || part.type === "input_image") {
+      const image = parseImageBlock(part);
+      if (!image.ok) return image;
+      blocks.push(image.block);
+      hasImage = true;
+    } else if (part.type === "input_audio" || part.type === "file") {
+      return invalid("acp_unsupported_content", `ACP does not support ${part.type} message content`);
+    } else if ((part.type === "text" || part.type === "input_text") && typeof part.text === "string") {
+      const text = part.text;
+      textParts.push(text);
+      if (text) {
+        const previous = blocks.at(-1);
+        if (previous?.type === "text") previous.text += `\n${text}`;
+        else blocks.push({ type: "text", text });
+      }
+    }
+  }
+  return { ok: true, text: textParts.join("\n").trim(), blocks, hasImage };
 }
 
 function buildToolSystemPromptAppend(tools, toolChoice, parallelToolCalls) {
@@ -132,60 +169,63 @@ export function normalizeAcpChatRequest(body) {
     return invalid("acp_unsupported_request", "ACP requires a non-empty messages array and boolean stream option");
   }
   const turns = [];
+  const promptBlocks = [];
+  let hasImages = false;
   for (const message of body.messages) {
     if (!message || typeof message !== "object" || Array.isArray(message)) return invalid("acp_unsupported_request", "ACP message is invalid");
     const originalRole = message.role;
-    if (!["system", "developer", "user", "assistant", "tool"].includes(originalRole)) {
-      return invalid("acp_unsupported_request", "ACP supports only system, developer, user, assistant, and tool messages");
-    }
-
+    if (!["system", "developer", "user", "assistant", "tool"].includes(originalRole)) return invalid("acp_unsupported_request", "ACP supports only system, developer, user, assistant, and tool messages");
+    const extracted = extractMessageParts(message.content);
+    if (extracted.ok === false) return extracted;
+    hasImages ||= extracted.hasImage;
     if (originalRole === "tool") {
-      if (typeof message.tool_call_id !== "string" || !message.tool_call_id.trim()) {
-        return invalid("acp_unsupported_request", "ACP tool message requires tool_call_id");
-      }
-      const extracted = extractMessageText(message.content);
-      if (extracted.ok === false) return extracted;
+      if (typeof message.tool_call_id !== "string" || !message.tool_call_id.trim()) return invalid("acp_unsupported_request", "ACP tool message requires tool_call_id");
       const toolName = typeof message.name === "string" && message.name.trim() ? ` name=${message.name.trim()}` : "";
       const marker = `[Tool Result id=${message.tool_call_id.trim()}${toolName}]`;
       turns.push(extracted.text ? `${marker} ${extracted.text}` : marker);
+      const blocks = [...extracted.blocks];
+      if (blocks.length && blocks[0].type === "text") blocks[0] = { ...blocks[0], text: `${marker}${blocks[0].text ? ` ${blocks[0].text}` : ""}` };
+      else blocks.unshift({ type: "text", text: marker });
+      promptBlocks.push(...blocks);
       continue;
     }
-
     const role = originalRole === "developer" ? "system" : originalRole;
-    const extracted = extractMessageText(message.content);
-    if (extracted.ok === false) return extracted;
-
+    let markers = [];
     if (originalRole === "assistant" && message.tool_calls !== undefined && message.tool_calls !== null) {
-      if (!Array.isArray(message.tool_calls)) {
-        return invalid("acp_unsupported_request", "ACP assistant tool_calls must be an array");
-      }
-      const markers = [];
+      if (!Array.isArray(message.tool_calls)) return invalid("acp_unsupported_request", "ACP assistant tool_calls must be an array");
       for (const tc of message.tool_calls) {
         if (!tc || typeof tc !== "object") return invalid("acp_unsupported_request", "ACP assistant tool call is invalid");
         const fnName = typeof tc.function?.name === "string" ? tc.function.name.trim() : (typeof tc.name === "string" ? tc.name.trim() : "");
         if (!fnName) return invalid("acp_unsupported_request", "ACP assistant tool call requires a function name");
         const tcId = typeof tc.id === "string" && tc.id.trim() ? ` id=${tc.id.trim()}` : "";
         const rawArgs = tc.function?.arguments ?? tc.arguments ?? "{}";
-        const argsStr = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs);
-        markers.push(`[Tool Call${tcId} name=${fnName}] ${argsStr}`);
+        markers.push(`[Tool Call${tcId} name=${fnName}] ${typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs)}`);
       }
-      const parts = [];
-      if (extracted.text) parts.push(extracted.text);
-      if (markers.length) parts.push(...markers);
-      if (!parts.length) continue;
-      turns.push(`assistant: ${parts.join("\n")}`);
-      continue;
     }
-
-    if (!extracted.text) continue;
-    turns.push(`${role}: ${extracted.text}`);
+    const parts = [extracted.text, ...markers].filter(Boolean);
+    if (!parts.length && !extracted.hasImage) continue;
+    turns.push(`${role}: ${parts.join("\n")}`);
+    const blocks = [...extracted.blocks];
+    if (blocks.length && blocks[0].type === "text") blocks[0] = { ...blocks[0], text: `${role}: ${blocks[0].text}` };
+    else blocks.unshift({ type: "text", text: `${role}:` });
+    if (markers.length) {
+      const markerText = markers.join("\n");
+      const last = blocks.at(-1);
+      if (last?.type === "text") last.text += `\n${markerText}`;
+      else blocks.push({ type: "text", text: markerText });
+    }
+    promptBlocks.push(...blocks);
   }
   const promptText = turns.join("\n\n");
-  if (!promptText) return invalid("acp_unsupported_request", "ACP requires non-empty text messages");
+  if (!promptText && !promptBlocks.some((block) => block.type === "image")) return invalid("acp_unsupported_content", "ACP requires non-empty text or image messages");
+  if (!hasImages && promptText) {
+    promptBlocks.length = 0;
+    promptBlocks.push({ type: "text", text: promptText });
+  }
   const hasTools = Boolean(Array.isArray(body.tools) && body.tools.length > 0 && body.tool_choice !== "none");
   const systemPromptAppend = hasTools ? buildToolSystemPromptAppend(body.tools, body.tool_choice, body.parallel_tool_calls) : "";
-  if (Buffer.byteLength(promptText, "utf8") + Buffer.byteLength(systemPromptAppend, "utf8") > MAX_PROMPT_BYTES) {
-    return invalid("acp_unsupported_request", "ACP prompt exceeds the 2MB size limit");
-  }
-  return { ok: true, promptText, ignoredParams: options.ignored, hasTools, systemPromptAppend };
+  const textBytes = Buffer.byteLength(promptText, "utf8") + Buffer.byteLength(systemPromptAppend, "utf8");
+  const promptBytes = textBytes + promptBlocks.reduce((sum, block) => sum + (block.type === "image" ? Buffer.byteLength(block.data, "base64") : 0), 0);
+  if (textBytes > MAX_TEXT_PROMPT_BYTES || promptBytes > MAX_PROMPT_BYTES) return invalid("acp_unsupported_request", "ACP prompt exceeds the supported size limit");
+  return { ok: true, promptText, promptBlocks, hasImages, ignoredParams: options.ignored, hasTools, systemPromptAppend };
 }

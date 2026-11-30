@@ -11,6 +11,7 @@ export async function openAcpSession(
     initialized = false,
     supportsSystemPromptAppend = false,
     systemPromptAppend = "",
+    promptCapabilities = undefined,
     onSystemPromptApplied = null,
   } = {},
 ) {
@@ -20,11 +21,13 @@ export async function openAcpSession(
   };
   check();
   let canAppendSystemPrompt = Boolean(supportsSystemPromptAppend);
+  let negotiatedPromptCapabilities = promptCapabilities;
   if (!initialized) {
     const result = await client.initialize({ protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "zenith-router", version: pkg.version } });
     check();
     if (result?.protocolVersion !== 1) throw Object.assign(new Error("ACP protocol version mismatch"), { code: "ACP_PROTOCOL_VERSION" });
     canAppendSystemPrompt = result?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
+    negotiatedPromptCapabilities = result?.agentCapabilities?.promptCapabilities;
   }
   const appendText = typeof systemPromptAppend === "string" ? systemPromptAppend.trim() : "";
   const newSessionParams = { cwd: client.cwd, mcpServers: [] };
@@ -36,7 +39,7 @@ export async function openAcpSession(
   onSystemPromptApplied?.(appliedViaMeta);
   check();
   if (!session || typeof session.sessionId !== "string" || !session.sessionId) throw Object.assign(new Error("Invalid ACP session"), { code: "ACP_PROTOCOL_ERROR" });
-  return session;
+  return { ...session, promptCapabilities: negotiatedPromptCapabilities };
 }
 
 /** Select the requested model and, when dynamically exposed, its thinking level. */

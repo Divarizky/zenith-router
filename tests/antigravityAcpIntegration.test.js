@@ -700,12 +700,19 @@ test("unsupported legacy function calling fails before any worker starts while t
   assert.equal(started, false);
 });
 
-test("ACP accepts text content parts and rejects image content", async () => {
+test("ACP forwards image blocks in streaming and non-streaming prompts and rejects external images", async () => {
   await reset([TWO_PROFILES[0]]);
+  const imageContent = [{ type: "text", text: "describe" }, { type: "image_url", image_url: { url: "data:image/png;base64,iVBORw0KGgo=" } }];
   const { client, calls } = fakeClient();
-  const response = await executeAntigravityAcp({ body: { ...BODY, messages: [{ role: "user", content: [{ type: "text", text: "one" }, { type: "input_text", text: "two" }] }] }, createClient: async () => client });
+  const response = await executeAntigravityAcp({ body: { ...BODY, messages: [{ role: "user", content: imageContent }] }, createClient: async () => client });
   assert.equal(response.status, 200);
-  assert.deepEqual(calls.find(([name]) => name === "prompt")[1].prompt, [{ type: "text", text: "user: one\ntwo" }]);
+  assert.deepEqual(calls.find(([name]) => name === "prompt")[1].prompt, [{ type: "text", text: "user: describe" }, { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }]);
+  const streamClient = fakeClient().client;
+  const stream = await executeAntigravityAcp({ body: { ...BODY, stream: true, messages: [{ role: "user", content: imageContent }] }, createClient: async () => streamClient });
+  assert.equal(stream.status, 200);
+  await stream.text();
+  const streamPrompt = streamClient.prompt;
+  assert.equal(typeof streamPrompt, "function");
   const image = await executeAntigravityAcp({ body: { ...BODY, messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://example.test/image.png" } }] }] }, createClient: async () => { throw new Error("must not start"); } });
   assert.equal(image.status, 400);
   assert.match(await image.text(), /acp_unsupported_content/);

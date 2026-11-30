@@ -234,7 +234,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
       void (async () => {
         try {
           promptDispatched = true;
-          let result = await client.prompt({ sessionId, prompt: [{ type: "text", text: body.promptText }] });
+          let result = await client.prompt({ sessionId, prompt: body.promptBlocks });
           if (consumerCancelled || settled || overflowed) return;
           if (toolParser) {
             toolParser.flush();
@@ -316,7 +316,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
 
   const normalized = normalizeAcpChatRequest(body);
   if (!normalized.ok) return openAiError(normalized.message, normalized.type, normalized.code, normalized.status);
-  const { promptText, ignoredParams, hasTools, systemPromptAppend } = normalized;
+  const { promptText, promptBlocks, hasImages, ignoredParams, hasTools, systemPromptAppend } = normalized;
 
   if (body?.reasoning_effort !== undefined) {
     const norm = normalizeEffort(body.reasoning_effort);
@@ -401,6 +401,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         isBindingCurrent: isAntigravityAcpBindingCurrent,
         initialized: Boolean(poolLease),
         supportsSystemPromptAppend: Boolean(poolLease?.supportsSystemPromptAppend),
+        promptCapabilities: poolLease?.promptCapabilities,
         systemPromptAppend,
         onSystemPromptApplied: (applied) => { systemPromptAppliedViaMeta = applied; },
       });
@@ -463,6 +464,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         bucket: entry.bucket || bucketForModel(entry.id),
         thinkingLevel: level || "none",
         systemPromptAppliedViaMeta,
+        promptCapabilities: session.promptCapabilities || poolLease?.promptCapabilities,
       };
       keepClient = true;
       break;
@@ -501,6 +503,16 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
   }
 
+  if (hasImages && ready.promptCapabilities?.image === false) {
+    await ready.release({ error: true });
+    return openAiError("ACP worker does not support image content", "invalid_request_error", "acp_unsupported_content", 400);
+  }
+  const effectivePromptBlocks = promptBlocks.map((block) => ({ ...block }));
+  if (systemPromptAppend && !ready.systemPromptAppliedViaMeta) {
+    const firstText = effectivePromptBlocks.find((block) => block.type === "text");
+    if (firstText) firstText.text = `${systemPromptAppend}\n\n${firstText.text}`;
+    else effectivePromptBlocks.unshift({ type: "text", text: systemPromptAppend });
+  }
   const effectivePromptText = systemPromptAppend && !ready.systemPromptAppliedViaMeta
     ? `${systemPromptAppend}\n\n${promptText}`
     : promptText;
@@ -510,7 +522,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       client: ready.client,
       pooled: Boolean(ready.poolLease),
       sessionId: ready.sessionId,
-      body: { ...body, promptText: effectivePromptText },
+      body: { ...body, promptText: effectivePromptText, promptBlocks: effectivePromptBlocks },
       signal,
       accountId: ready.accountId,
       accountName: ready.accountName,
@@ -532,7 +544,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
   try {
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
     promptDispatched = true;
-    let result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: effectivePromptText }] });
+    let result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: effectivePromptBlocks });
     if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
     let stopReason = result?.stopReason;
     let text = collector.text();

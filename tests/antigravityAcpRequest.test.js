@@ -16,6 +16,8 @@ test("normalizes supported roles, text parts, reasoning and safe ignored fields"
   }), {
     ok: true,
     promptText: "system: guide\n\nuser: one\ntwo",
+    promptBlocks: [{ type: "text", text: "system: guide\n\nuser: one\ntwo" }],
+    hasImages: false,
     ignoredParams: ["temperature"],
     hasTools: false,
     systemPromptAppend: "",
@@ -30,9 +32,24 @@ test("rejects unsupported request options and multimodal content with distinct c
     { ...base, response_format: { type: "json_object" } },
     { ...base, messages: [{ role: "tool", content: "x" }] },
   ]) assert.equal(normalizeAcpChatRequest(body).code, "acp_unsupported_request");
-  for (const type of ["image_url", "input_image", "input_audio", "file"]) {
+  for (const type of ["input_audio", "file"]) {
     assert.equal(normalizeAcpChatRequest({ ...base, messages: [{ role: "user", content: [{ type }] }] }).code, "acp_unsupported_content");
   }
+  assert.equal(normalizeAcpChatRequest({ ...base, messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://example.test/image.png" } }] }] }).code, "acp_unsupported_content");
+});
+
+test("normalizes image_url and input_image blocks, including image-only messages", () => {
+  const image = "data:image/png;base64,iVBORw0KGgo=";
+  const result = normalizeAcpChatRequest({ ...base, messages: [{ role: "user", content: [{ type: "text", text: "describe" }, { type: "image_url", image_url: { url: image } }] }] });
+  assert.equal(result.ok, true);
+  assert.equal(result.hasImages, true);
+  assert.deepEqual(result.promptBlocks, [
+    { type: "text", text: "user: describe" },
+    { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+  ]);
+  const input = normalizeAcpChatRequest({ ...base, messages: [{ role: "user", content: [{ type: "input_image", url: "data:image/jpeg;base64,/9j/4AAQ" }] }] });
+  assert.equal(input.ok, true);
+  assert.deepEqual(input.promptBlocks, [{ type: "text", text: "user:" }, { type: "image", data: "/9j/4AAQ", mimeType: "image/jpeg" }]);
 });
 
 test("skips empty messages, permits text-only OpenAI options, and enforces prompt byte limit", () => {

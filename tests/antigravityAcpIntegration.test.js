@@ -1345,7 +1345,7 @@ test("ACP maps result usage and usage_update cache fields for both response mode
   assert.equal(response.status, 200);
   const first = getRecentUsage(1)[0];
   assert.equal(first.cache_read_tokens, 60);
-  assert.equal(first.input_tokens, 100);
+  assert.equal(first.input_tokens, 163);
   const stream = fakeClient({ prompt: async () => ({ stopReason: "end_turn", usage }) });
   const streamed = await executeAntigravityAcp({ body: { ...BODY, stream: true }, createClient: async () => stream.client });
   assert.equal(streamed.status, 200);

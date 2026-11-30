@@ -24,12 +24,15 @@ export function mapAcpUsage(usage) {
   if (!usage || typeof usage !== "object") return null;
   const fields = ["inputTokens", "outputTokens", "thoughtTokens", "cachedReadTokens", "cachedWriteTokens"];
   if (!fields.some((key) => typeof usage[key] === "number")) return null;
+  const rawInput = usageNumber(usage.inputTokens);
+  const cacheReadTokens = usageNumber(usage.cachedReadTokens);
+  const cacheWriteTokens = usageNumber(usage.cachedWriteTokens);
   return {
-    inputTokens: usageNumber(usage.inputTokens),
+    inputTokens: rawInput + cacheReadTokens + cacheWriteTokens,
     outputTokens: usageNumber(usage.outputTokens),
     reasoningTokens: usageNumber(usage.thoughtTokens),
-    cacheReadTokens: usageNumber(usage.cachedReadTokens),
-    cacheWriteTokens: usageNumber(usage.cachedWriteTokens),
+    cacheReadTokens,
+    cacheWriteTokens,
   };
 }
 

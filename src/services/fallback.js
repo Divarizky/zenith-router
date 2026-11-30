@@ -17,6 +17,7 @@ import { applyClaudeOAuthCloaking, isClaudeOAuthToken } from "./claudeCloaking.j
 import { applyClaudePromptCache } from "./claudePromptCache.js";
 import { canRefresh, needsTokenRefresh, refreshOAuthToken } from "./tokenRefresh.js";
 import { captureLine } from "./logger.js";
+import { redactSecrets } from "./dlp.js";
 import { readErrorText } from "../utils/errorBody.js";
 import { sessionPins, PIN_SCOPE_CLIENT } from "./sessionPin.js";
 import { acquireAccountSlot, applyReactiveJitter, effectiveAccountSlotCap, getConnectionTraffic } from "./trafficGuard.js";
@@ -495,6 +496,40 @@ export function extractQuotaCooldownMs(res, bodyText, defaultDurationMs = 60000,
   return hint ? hint.ms : defaultDurationMs;
 }
 
+/**
+ * Record the raw upstream Kiro 400 diagnostic without exposing credentials.
+ * The response body has already been bounded by readErrorText; keep the log
+ * bounded again because provider validation errors can echo large payloads.
+ */
+export function captureKiro400Diagnostic({ response, bodyText, requestId, model = "", phase = "request" } = {}) {
+  if (response?.status !== 400) return;
+
+  let safeBody = String(bodyText || "");
+  try {
+    const parsed = JSON.parse(safeBody);
+    const redacted = redactSecrets(parsed);
+    safeBody = redacted.value === null ? "[redaction_failed]" : JSON.stringify(redacted.value);
+  } catch {
+    const redacted = redactSecrets(safeBody);
+    safeBody = redacted.value === null ? "[redaction_failed]" : String(redacted.value);
+  }
+
+  // Provider validation errors can echo credential-like assignments inside a
+  // sentence instead of returning a JSON field. Cover that form as well.
+  safeBody = safeBody
+    .replace(/(\b(?:access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|bearer|token)\s*[:=]\s*["']?)[^\s,;}"']+/gi, "$1[REDACTED]")
+    .replace(/(\b(?:authorization)\s*:\s*bearer\s+)[A-Za-z0-9._~+\/-]+/gi, "$1[REDACTED]");
+
+  const requestHeader = ["x-amzn-requestid", "x-amzn-request-id", "x-request-id"]
+    .map((name) => response.headers?.get?.(name))
+    .find(Boolean);
+  const requestPart = requestHeader ? ` upstream_request_id=${requestHeader}` : "";
+  captureLine(
+    `[KIRO_400] request_id=${requestId || "unknown"} phase=${phase} model=${model || "unknown"}${requestPart} body=${safeBody.slice(0, 2000)}`,
+    "warn"
+  );
+}
+
 export function buildErrorResponse(res, bodyText, targetFormat, { provider = null, model = "" } = {}) {
   if (isNousFairShareRateLimit(provider, res, bodyText)) {
     const hint = extractRetryHint(res, bodyText);
@@ -835,6 +870,10 @@ export async function executeWithFallback({
     if (provider.id === "kiro") {
       const profile = await ensureKiroProfileArn(connection, { proxyUrl });
       if (!profile.ok) {
+        captureLine(
+          `[KIRO_PROFILE] request_id=${attemptId} provider=kiro account="${connection.name || connection.id || "unknown"}" reason=${profile.reason || "unknown"}`,
+          "warn"
+        );
         lastFailureResponse = kiroProfileUnavailableResponse(targetFormat);
         continue;
       }
@@ -924,6 +963,13 @@ export async function executeWithFallback({
 
     // Capture response for error relaying
     const errText = await readErrorText(res);
+    captureKiro400Diagnostic({
+      response: res,
+      bodyText: errText,
+      requestId: attemptId,
+      model: targetModel || modelId,
+      phase: "request",
+    });
     lastFailureResponse = buildErrorResponse(res, errText, targetFormat, { provider, model: targetModel });
 
     // The client hung up mid-attempt: nothing is waiting for this answer, so it is
@@ -1047,6 +1093,10 @@ export async function executeWithFallback({
         if (provider.id === "kiro") {
           const profile = await ensureKiroProfileArn(connection, { proxyUrl: retryProxyUrl });
           if (!profile.ok) {
+            captureLine(
+              `[KIRO_PROFILE] request_id=${attemptId} provider=kiro account="${connection.name || connection.id || "unknown"}" reason=${profile.reason || "unknown"} phase=refresh_retry`,
+              "warn"
+            );
             lastFailureResponse = kiroProfileUnavailableResponse(targetFormat);
             if (attempt < maxAttempts) continue;
             return { ok: false, response: lastFailureResponse };
@@ -1108,6 +1158,13 @@ export async function executeWithFallback({
           releaseSlot = null;
         }
         const retryErrText = await readErrorText(res);
+        captureKiro400Diagnostic({
+          response: res,
+          bodyText: retryErrText,
+          requestId: attemptId,
+          model: targetModel || modelId,
+          phase: "refresh_retry",
+        });
         lastFailureResponse = buildErrorResponse(res, retryErrText, targetFormat, { provider, model: targetModel });
         if (res.status === 429 || res.status >= 500) {
           if (signal?.aborted) return { ok: false, response: lastFailureResponse };

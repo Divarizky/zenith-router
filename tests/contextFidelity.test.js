@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert";
 import { translateRequest, createTransformStream, FORMATS } from "../src/translator/index.js";
 import { responsesToOpenAIResponse } from "../src/translator/responses.js";
+import { openaiToKiroRequest } from "../src/translator/kiro.js";
 import { claudeToOpenAIResponse } from "../src/translator/response.js";
 import { app } from "../src/index.js";
 import { initDb, addConnection } from "../src/db/index.js";
@@ -631,6 +632,72 @@ test("kiro: riwayat tool dan system prompt di giliran yang benar", () => {
   const curCtx = cs.currentMessage.userInputMessage.userInputMessageContext;
   assert.ok(curCtx?.toolResults, "tool result di current turn yang menjawab");
   assert.strictEqual(curCtx.toolResults[0].toolUseId, "tk1");
+});
+
+test("kiro: semua turn kosong memakai marker non-kosong", () => {
+  const toolTurn = openaiToKiroRequest({
+    model: "m",
+    messages: [
+      { role: "user", content: "jalankan" },
+      { role: "assistant", content: null, tool_calls: [{ id: "call-1", type: "function", function: { name: "Bash", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "call-1", content: "" },
+    ],
+  }, "m");
+  const current = toolTurn.conversationState.currentMessage.userInputMessage;
+  const assistant = toolTurn.conversationState.history[1].assistantResponseMessage;
+  assert.equal(current.content, "[tool result]");
+  assert.equal(current.userInputMessageContext.toolResults[0].content[0].text, "[empty tool result]");
+  assert.equal(assistant.content, "[tool call]");
+
+  const trailingAssistant = openaiToKiroRequest({ model: "m", messages: [{ role: "user", content: "x" }, { role: "assistant", content: "" }] }, "m");
+  assert.equal(trailingAssistant.conversationState.currentMessage.userInputMessage.content, "[no user text]");
+  assert.equal(trailingAssistant.conversationState.history[1].assistantResponseMessage.content, "[no assistant text]");
+
+  const imageOnly = openaiToKiroRequest({ model: "m", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,abc" } }] }] }, "m");
+  assert.equal(imageOnly.conversationState.currentMessage.userInputMessage.content, "[image omitted]");
+});
+
+test("kiro: system array dan argumen tool rusak tetap terdiagnosis", async () => {
+  const out = openaiToKiroRequest({
+    model: "m",
+    messages: [
+      { role: "system", content: [{ type: "text", text: "Instruksi array." }] },
+      { role: "user", content: "jalan" },
+      { role: "assistant", content: null, tool_calls: [{ id: "bad-1", type: "function", function: { name: "run", arguments: "{rusak" } }] },
+      { role: "user", content: "selesai" },
+    ],
+  }, "m");
+  assert.ok(out.conversationState.history[0].userInputMessage.content.includes("Instruksi array."));
+  assert.deepEqual(out.conversationState.history[1].assistantResponseMessage.toolUses[0].input, {});
+
+  const logs = (await import("../src/services/logger.js")).getConsoleLogs();
+  assert.ok(logs.some((line) => line.includes("[KIRO_TRANSLATOR] invalid tool arguments")));
+});
+
+test("kiro: tool tanpa metadata memakai schema dan deskripsi valid", () => {
+  const out = openaiToKiroRequest({
+    model: "m",
+    messages: [{ role: "user", content: "pakai tool" }],
+    tools: [{ type: "function", function: { name: "lookup" } }],
+  }, "m");
+  const spec = out.conversationState.currentMessage.userInputMessage.userInputMessageContext.tools[0].toolSpecification;
+  assert.equal(spec.name, "lookup");
+  assert.equal(spec.description, "Tool provided by the client.");
+  assert.deepEqual(spec.inputSchema.json, { type: "object", properties: {} });
+});
+
+test("kiro: history dimulai dari user dan user berurutan digabung", () => {
+  const assistantFirst = openaiToKiroRequest({ model: "m", messages: [{ role: "assistant", content: "awal" }, { role: "user", content: "lanjut" }] }, "m");
+  const firstHistory = assistantFirst.conversationState.history;
+  assert.equal(firstHistory[0].userInputMessage.content, "[no user text]");
+  assert.equal(firstHistory[1].assistantResponseMessage.content, "awal");
+
+  const consecutiveUsers = openaiToKiroRequest({ model: "m", messages: [{ role: "user", content: "a" }, { role: "user", content: "b" }, { role: "assistant", content: "jawab" }, { role: "user", content: "c" }] }, "m");
+  const history = consecutiveUsers.conversationState.history;
+  assert.equal(history.length, 2);
+  assert.equal(history[0].userInputMessage.content, "a\nb");
+  assert.equal(history[1].assistantResponseMessage.content, "jawab");
+  assert.equal(consecutiveUsers.conversationState.currentMessage.userInputMessage.content, "c");
 });
 
 test("kiro stream: fragmen toolUseEvent satu id digabung", async () => {

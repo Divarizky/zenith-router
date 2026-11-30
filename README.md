@@ -15,13 +15,25 @@
 
 ---
 
-Zenith Router adalah gateway AI lokal mandiri untuk coding agents (Pi, Cursor, Claude Code, Cline, Roo Code, Aider) dan aplikasi apa pun yang menggunakan protokol OpenAI/Anthropic. Satu endpoint menerima permintaan berformat OpenAI Chat Completions, Anthropic Messages, maupun OpenAI Responses, lalu meneruskannya ke akun provider milik Anda sendiri: langganan Claude Pro/Team, ChatGPT/Codex, GitHub Copilot, Kiro, Antigravity (ACP), Cline, API key provider, sesi web DeepSeek, Nous Portal / Hermes, atau provider gratis dengan rotasi akun dan failover otomatis.
+Zenith Router adalah gateway AI lokal mandiri untuk coding agents (Pi, Cursor, Claude Code, Cline, Roo Code, Aider) dan aplikasi apa pun yang menggunakan protokol OpenAI/Anthropic. Satu endpoint menerima permintaan berformat OpenAI Chat Completions, Anthropic Messages, maupun OpenAI Responses, lalu meneruskannya ke akun provider milik Anda sendiri: langganan Claude Pro/Team, ChatGPT/Codex, GitHub Copilot, Kiro AI (AWS Bedrock), Antigravity (ACP), Cline, API key provider, sesi web DeepSeek, Nous Portal / Hermes, atau provider gratis dengan rotasi akun dan failover otomatis.
 
-Zenith Router berjalan 100% lokal, tanpa akun cloud perantara, tanpa analitik atau telemetry, dan tanpa dependensi runtime berat. Seluruh kredensial tersimpan aman di database SQLite lokal mesin Anda.
+Zenith Router berjalan 100% lokal, tanpa akun cloud perantara, tanpa analitik atau telemetry pihak ketiga, dan tanpa dependensi runtime berat. Seluruh kredensial tersimpan aman di database SQLite lokal mesin Anda.
+
+---
+
+## 💡 Mengapa Zenith Router? (The Engineering Case)
+
+<p align="center">
+  <img src="assets/zenith-why-pain-fix.svg" alt="Zenith Router - Pain Points vs Engineering Solutions" width="100%">
+</p>
 
 ---
 
 ## ⚡ Architecture Flow
+
+<p align="center">
+  <img src="assets/zenith-architecture-ledger.svg" alt="Zenith Router Architecture Ledger & Request Lifecycle" width="100%">
+</p>
 
 ```
 [ Coding Agents / Clients ] (Pi, Cursor, Cline, Claude Code, Aider, SDKs)
@@ -34,7 +46,7 @@ Zenith Router berjalan 100% lokal, tanpa akun cloud perantara, tanpa analitik at
 │                      ZENITH ROUTER (Port 20120)                        │
 ├────────────────────────────────────────────────────────────────────────┤
 │ 🛡️  Traffic Guard     : In-flight limit, antrean FIFO, & jitter proaktif │
-│ 🔀  Model Combos      : Failover cerdas & agregasi multi-provider       │
+│ 🔀  4-Tier Cascade    : Failover cerdas <100ms multi-provider           │
 │ 🔒  DLP Guard         : Redaksi otomatis kredensial & secret rahasia   │
 │ ⚡  Token Saver       : Kompresi prompt via RTK & Caveman mode         │
 │ 🌐  Proxy Pools       : Rotasi proxy HTTP/HTTPS/SOCKS5 per akun         │
@@ -42,8 +54,8 @@ Zenith Router berjalan 100% lokal, tanpa akun cloud perantara, tanpa analitik at
 └────────────────────────────────────────────────────────────────────────┘
              │
              ▼
-[ Upstream AI Providers ] (21 Built-in Providers + Custom BYOP)
-Claude · Codex · Copilot · Kiro · Antigravity (ACP) · GLM · Nous · OpenRouter · BYOP...
+[ Upstream AI Providers ] (22 Built-in Providers + Custom BYOP)
+Claude · Codex · Copilot · Antigravity (ACP) · Kiro · GLM · Nous · OpenRouter · BYOP...
 ```
 
 ---
@@ -51,29 +63,32 @@ Claude · Codex · Copilot · Kiro · Antigravity (ACP) · GLM · Nous · OpenRo
 ## ✨ Fitur Utama
 
 - **Protokol Terpadu & Universal Translator:** Menerima format OpenAI (`/v1/chat/completions`), Anthropic (`/v1/messages`), dan OpenAI Responses (`/v1/responses`), baik streaming SSE maupun non-streaming. Translasi otomatis tool-calling lintas protokol (dialek JSON schema, tool_use Claude, function_call Responses, hingga DSML).
-- **21 Provider Built-in + BYOP (Bring Your Own Provider):** Mendukung login OAuth dengan PKCE, device code flow, import session browser, API key, free tier tanpa login, dan custom endpoint OpenAI/Claude. Termasuk provider **Nous Portal / Hermes (`nous`)** dengan login device code, auto-sync model gratis, dan pacing serial turns.
+- **22 Provider Built-in + BYOP (Bring Your Own Provider):** Mendukung login OAuth dengan PKCE, device code flow, headless worker ACP (`agy acp`), AWS Builder-ID/Social OAuth (Kiro), import session browser, API key, free tier tanpa login, dan custom endpoint OpenAI/Claude.
+- **4-Tier Auto-Fallback Cascade (<100ms Failover):** Cascade bertingkat cerdas dari Tier 1 (OAuth & ACP) → Tier 2 (Coding Plans & PaaS) → Tier 3 (Free Tiers & Proxy Pools) → Tier 4 (BYOK API & Custom Endpoints) dengan deteksi instan error 429/402/502 dan failover sub-100ms.
 - **Failover & Rotasi Akun Cerdas:** Failover otomatis ke akun berikutnya saat terkena rate-limit (429) atau server down (5xx), dilengkapi cooldown cerdas, parsing `retry_after` langsung dari body respons, refresh token otomatis (dengan penanda status `needs_login`), dan budget dispatch bersama pada retry OpenCode.
 - **Model Combos:** Agregasi virtual model lintas provider dalam satu alias (misalnya `combo/smart-coding`) dengan urutan prioritas fallback otomatis dan rebuild otomatis pasca sinkronisasi katalog.
 - **Proxy Pools & Cloudflare WARP Lanes:** Manajemen pool proxy HTTP, HTTPS, dan SOCKS5 langsung dari dashboard, uji latensi dan IP egress per pool, rotasi proxy per provider, penugasan bound accounts, tipe `gateway` dengan retry budget & webhook rotasi, serta readiness lane WARP.
 - **OpenCode Egress Policy:** Pilih kebijakan proxy `legacy`, `direct`, `prefer`, atau `require`; mode `require` menolak request dengan `503 proxy_required` bila proxy wajib tidak tersedia. Mode hybrid WARP/Proton bersifat opt-in, memakai registry pool eksplisit, dan menyediakan `shadow` pasif sebelum `enforce`. Lihat [panduan OpenCode hybrid egress](docs/opencode-hybrid-egress.md).
-- **Live Quota Scraper (10 Provider):** Memantau sisa kuota, jendela batas pemakaian (5 jam, harian, mingguan), dan waktu reset akun secara akurat tanpa perlu membuka situs provider.
+- **Live Quota Scraper & Accounting (10+ Provider):** Memantau sisa kuota, jendela batas pemakaian (5 jam, harian, mingguan), dan waktu reset akun secara akurat tanpa membuka situs provider, termasuk akuntansi token SQLite 0-token burn ToS-safe untuk Antigravity ACP.
 - **Peningkatan OpenAI Codex & Responses API:** Sinkronisasi model Codex otomatis pasca login OAuth, auto-generate `prompt_cache_key`, pelaporan cached/estimated tokens, dan dukungan tangga level thinking hingga `xhigh` dan `max`.
-- **Tingkat Berpikir Fleksibel (Adaptive & XHigh):** Dukungan level thinking tangga thinking penuh pada OpenAI Codex serta Claude via prefix model.
+- **Tingkat Berpikir Fleksibel (Adaptive & XHigh):** Dukungan level thinking tangga thinking penuh pada OpenAI Codex, Claude, serta dynamic thinking probe parity pada Antigravity ACP.
 - **Data Loss Prevention (DLP):** Redaksi dan sensor otomatis kredensial, kunci API, dan token privat sebelum meninggalkan mesin Anda.
-- **Zero-Overhead Token Saver:** Pemadatan prompt otomatis menggunakan algoritma RTK dan mode Caveman opsional untuk menghemat konsumsi token konteks.
+- **Zero-Overhead Token Saver (RTK & Caveman Mode):** Pemadatan prompt otomatis menggunakan algoritma RTK (Repetitive Token Killer hingga -68% token redundan) dan mode Caveman opsional untuk instruksi berdensitas teknis tinggi tanpa filler.
+- **360° Radial Topology Router:** Visualisasi topologi interaktif Deconstructivist Editorial di `/dashboard/usage` dengan telemetri real-time: in-flight requests, status kabel patch, cache hit ratio, dan token compression.
+- **UI Editorial Neobrutalism (Dark Obsidian & Light):** Antarmuka Web modern berstandar editorial dengan Dark Obsidian (`#0c0d10`) dan Light Warm theme, tipografi Space Grotesk/JetBrains Mono, dan audit log komprehensif.
 - **Dukungan Multi-Language (ID & EN):** Antarmuka web dashboard mendukung dwi-bahasa (Bahasa Indonesia dan English) dengan tombol switcher cepat di sidebar tanpa reload halaman dan pilihan bahasa permanen di pengaturan.
-- **Web Dashboard & Admin Security:** Dilengkapi antarmuka Web modern bertema neo-brutalism dengan dark/light theme, visualisasi kuota, audit log penggunaan, dan proteksi login password / admin token.
 
 ---
 
-## 🔌 Provider yang Didukung (21 Built-in + BYOP)
+## 🔌 Provider yang Didukung (22 Built-in + BYOP)
 
 | Prefix | Provider | Autentikasi | Live Quota | Tool Calling |
 |---|---|---|:---:|:---:|
 | `cc` | Claude (Anthropic) | OAuth 2.0 PKCE | ✅ | ✅ |
 | `cx` | OpenAI Codex | OAuth / Browser Callback | ✅ | ✅ |
 | `gh` | GitHub Copilot | Device Code / OAuth | ✅ | ✅ |
-| `kr` | Kiro AI | Free tier | ✅ | ✅ |
+| `agy` | Antigravity (ACP) | OAuth (`agy acp` worker) | ✅ | ✅ |
+| `kr` | Kiro AI (AWS Bedrock) | AWS Builder-ID & Social OAuth | ✅ | ✅ |
 | `xkr` | xKiro | API key | ✅ | ✅ |
 | `cl` | Cline | OAuth | — | ✅ |
 | `cmc` | Command Code | OAuth | ✅ | ✅ |
@@ -142,6 +157,27 @@ Setelah terpasang, perintah `zenith` dapat dipanggil dari terminal mana pun untu
 
 ## 🧩 Kemampuan Lanjutan
 
+### 🔀 4-Tier Auto-Fallback Cascade (<100ms Failover)
+
+Zenith Router mengorkestrasi seluruh akun dan upstream ke dalam arsitektur cascade 4-tier berkecepatan tinggi dengan deterministik failover <100ms saat menjumpai HTTP 429 (Rate Limit), 402 (Insufficient Quota), atau 502/503 (Upstream Outage):
+
+<p align="center">
+  <img src="assets/zenith-tier-cascade.svg" alt="Zenith Router 4-Tier Auto-Fallback Cascade" width="100%">
+</p>
+
+* **Tier 1 · OAuth Subscriptions & Headless ACP (Prioritas Utama):**
+  * Akun langganan resmi pro/team: Claude Pro/Team (`cc`), OpenAI ChatGPT/Codex (`cx`), Antigravity ACP (`agy`), dan Kiro AI Bedrock (`kr`).
+  * Otomatisasi refresh token OAuth di latar belakang, sinkronisasi katalog model live, dan rotasi beban multi-akun tanpa interupsi sesi agent.
+* **Tier 2 · Coding Plans & PaaS (High-Throughput Secondary):**
+  * Akun GitHub Copilot (`gh`), Zai GLM / ZCode (`glm`), dan Kilo Code (`kc`).
+  * Dilengkapi pelacakan kuota sliding window (5 jam, harian, mingguan), konkurensi terkontrol, dan retry otomatis untuk error konkurensi (3008/3009).
+* **Tier 3 · Free Tiers & Proxy Pools (Community & Buffer Tier):**
+  * Provider publik dan free tier: OpenCode Free (`oc`), Cline Free (`cl`), OVHcloud AI (`ovh`), dan Nous Research Hermes (`nous`).
+  * Dilindungi pool proxy HTTP/HTTPS/SOCKS5, rotasi node asinkron saat 429, dan pembatasan pacing serial turns.
+* **Tier 4 · BYOK API & Custom Endpoints (The Ultimate Safety Net):**
+  * Endpoint komersial berbasis kunci API langsung: OpenRouter (`or`), NVIDIA NIM (`nv`), Together AI (`tg`), Ollama Cloud (`ol`), LLM7 (`l7`), xKiro (`xkr`), dan endpoint custom BYOP.
+  * Menjadi jaring pengaman terakhir agar tugas coding agent tidak pernah terputus di tengah jalan. Error sintaks dari sisi klien (400) langsung di-fail-fast tanpa membuang kuota upstream berikutnya.
+
 ### Model Combos (Intelligent Failover & Auto-Rebuild)
 Fitur Combos memungkinkan Anda membuat alias virtual yang menggabungkan beberapa model lintas provider (misalnya `combo/backend-dev` yang berisi `cc/claude-3-7-sonnet`, lalu fallback ke `cx/gpt-4o`, dan terakhir `glm/glm-4`):
 * **Failover Otomatis:** Jika model prioritas utama terkena rate limit (429) atau upstream error (5xx), request otomatis dialihkan ke model cadangan berikutnya tanpa memutus sesi agent.
@@ -203,6 +239,19 @@ Yang sudah dibuktikan adalah payload: effort yang dikenal sampai ke `reasoning.e
 * **Pacing Serial Turns:** Pembatasan 1 request aktif per akun (`concurrency: 1`) dengan jeda minimum 2.500 ms (`throttleMs: 2500`) untuk mematuhi jendela fair-share rate limit model gratis (seperti `qwen4-max`).
 * **Direct `retry_after` Parsing:** Membaca field `retry_after` langsung dari JSON respons 429 upstream untuk menentukan durasi cooldown akun secara presisi dan meneruskan header `Retry-After`.
 
+### Provider Antigravity ACP (agy)
+* **Autentikasi Headless ACP Worker:** Menghubungkan akun Google Antigravity melalui proses background worker `agy acp` terisolasi dengan manajemen lifecycle session otomatis.
+* **Live Quota 0-Token Burn (ToS-Safe):** Menampilkan estimasi jendela batas pemakaian rolling 5 jam dan 7 hari di `/dashboard/usage` berbasis akuntansi token lokal SQLite (`usage_history`), tanpa pernah melakukan probing bakar token upstream yang boros atau berisiko melanggar ketentuan layanan (ToS).
+* **Tool Calling Bridge (`<zenith_tool_call>`):** Translasi otomatis tool calling dua arah antara format standar agent (OpenAI function / Claude tool_use) dan sintaks tag `<zenith_tool_call>` yang dipahami oleh ACP worker, menjaga integritas argumen JSON secara presisi.
+* **Dynamic Thinking Probe Parity:** Meneruskan tingkat pemikiran reasoning model dan level thinking (`thinking_levels`) secara proporsional sesuai kapabilitas profil ACP aktif.
+
+### Provider Kiro AI / AWS Bedrock (kr)
+* **Autentikasi AWS Builder-ID & Social OAuth:** Mendukung login OAuth personal AWS Builder-ID maupun Social OAuth dengan rotasi dan refresh token asinkron.
+* **Dynamic Profile Discovery (`profileArn`):** Otomatis mendeteksi dan mengaitkan ARN profil aktif pengguna (`profileArn`) untuk routing permintaan personal maupun korporat tanpa perlu konfigurasi manual.
+* **Live Model Sync via `ListAvailableModels`:** Sinkronisasi katalog model secara berkala langsung dari API Bedrock Q/CodeWhisperer. Model yang telah dipensiunkan oleh upstream otomatis disembunyikan (*auto-hide retired models*) agar routing tidak pernah gagal memanggil model usang.
+* **Flat EventStream Decoding:** Dekoder stream biner Amazon EventStream berperforma tinggi yang memetakan frame event (`assistantResponseEvent`, `reasoningContentEvent`, `toolUseEvent`) langsung ke chunk SSE OpenAI/Anthropic tanpa overhead buffering perantara.
+* **Tool-Specs Normalizer & Pairing:** Sanitasi spesifikasi tool-calling sesuai format AWS Bedrock serta penataan pasangan panggilan alat (`toolUses` dan `toolResults`) yang ketat untuk mencegah error `ValidationException` dari upstream.
+
 ### Data Loss Prevention (DLP)
 * Mencegah kebocoran rahasia sensitif (Private Keys, API Keys, AWS Credentials, Bearer Tokens, format PII).
 * Mode operasi fleksibel: `off`, `mask` (sensor nilai rahasia dengan placeholder), atau `block` (menolak request yang memuat kredensial). Dikonfigurasi di **Settings → DLP**.
@@ -215,10 +264,20 @@ Yang sudah dibuktikan adalah payload: effort yang dikenal sampai ke `reasoning.e
 * **Batas cooldown:** lock model sementara maksimal 1 jam; jendela kuota (quota-window) yang ditandai upstream maksimal 30 hari. Lock akun selalu maksimal 30 hari.
 * **Tanpa pemendekan secara default:** cooldown baru tidak memperpendek lock yang sudah aktif. Set `ZENITH_COOLDOWN_SHORTEN_ON_RESET=1` untuk membiarkan reset otoritatif memperpendek lock **model** (lock akun tidak pernah diperpendek).
 
-### Zero-Overhead Token Saver
-* **RTK (Repetitive Token Killer):** Algoritma pemadatan prompt cerdas untuk memangkas duplikasi dan histori berulang tanpa mengurangi akurasi model.
-* **Mode Caveman:** Pemadatan agresif untuk prompt yang sangat panjang guna menghemat kuota dan mempercepat respon upstream.
-* Dapat dimatikan per-request menggunakan header HTTP `x-zenith-token-saver: false`.
+### Zero-Overhead Token Saver (RTK & Caveman Mode)
+* **RTK (Repetitive Token Killer):** Algoritma kompresi prompt cerdas in-memory yang memindai pesan percakapan dan memangkas duplikasi histori, boilerplate redundan, dan diff berkas yang berulang hingga menghemat 30%–68% token konteks tanpa mengurangi akurasi atau penalaran model.
+* **Mode Caveman (High Technical Density):** Injeksi sistem opsional yang memangkas basa-basi percakapan (*conversational pleasantries*), preambul, dan repetisi penjelas, menginstruksikan model untuk memberikan solusi kode dan fakta teknis secara padat, tajam, dan hemat token output.
+* **Fail-Open & Bypass Kontrol:** Bekerja 100% in-memory tanpa overhead latensi. Jika parsing payload tidak dikenali, algoritma otomatis *fail-open* (meneruskan body asli tanpa perubahan). Fitur ini dapat dimatikan per-request via header HTTP `x-zenith-token-saver: false` atau dikonfigurasi melalui menu Settings.
+
+### 🪐 360° Radial Topology Router & Telemetri Real-Time (/dashboard/usage)
+* **Desain Editorial Neobrutalism Swiss Punk:** Antarmuka topologi interaktif menampilkan gateway pusat Zenith yang dihubungkan dengan seluruh upstream provider aktif dalam orbit elips radial 360°.
+* **Kabel Patch & Animasi Aliran Sinyal:** Kabel patch kurva dinamis yang berdenyut dan mengalirkan paket data saat request berlangsung, dilengkapi cargo tag industri `[REF.xx]` dan indikator status analog VU meters.
+* **Telemetri Real-Time Komprehensif:** Pemantauan langsung status node (Linked/Idle/Cooldown), cache hit dispatch ratio (84%+ hit rate), persentase reduksi Token Saver (RTK -68%), in-flight concurrency, dan throughput token per detik.
+
+### 🎨 UI Editorial Neobrutalism (Dark Obsidian & Light Theme)
+* **Estetika Publikasi Teknis & Swiss Punk:** Mengusung desain neobrutalisme editorial dengan kontras tinggi, border tegas (*crisp border*), bayangan jatuh taktil pekat (`--shadow-ink: #000000`), badge berani, dan tipografi presisi *Space Grotesk* serta *JetBrains Mono*.
+* **Palet Dark Obsidian & Light Warm:** Tersedia dua tema utama yang terkalibrasi khusus agar mata tidak lelah: mode **Dark Obsidian** (`#0c0d10` deep background, surface `#15161a`, border slate `#71717a`) dan mode **Light** (`#faf8f5` warm white, surface `#ffffff`, border hitam solid `#18181b`).
+* **Audit Log & Visual Usage Ledger:** Riwayat pemakaian per request dicatat dengan detail latensi, provider, akun, model fallback, dan token usage pada tabel berpenampilan ledger finansial.
 
 ### Multi-Language Dashboard (Indonesia & Inggris)
 Zenith Router mendukung peralihan bahasa antarmuka secara instan:

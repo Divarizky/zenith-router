@@ -25,17 +25,80 @@ export function createTurnCollector(sessionId) {
     if (update?.sessionUpdate === "tool_call" || update?.sessionUpdate === "tool_call_update") nativeToolCall = true;
     if (update?.sessionUpdate === "agent_message_chunk" && update.content?.type === "text" && typeof update.content.text === "string") chunks.push(update.content.text);
     if (update?.sessionUpdate === "agent_thought_chunk" && update.content?.type === "text" && typeof update.content.text === "string") thoughts.push(update.content.text);
-  }, text() { return chunks.join(""); }, reasoning() { return thoughts.join(""); }, sawNativeToolCall() { return nativeToolCall; } };
+  }, resetText() { chunks.length = 0; }, text() { return chunks.join(""); }, reasoning() { return thoughts.join(""); }, sawNativeToolCall() { return nativeToolCall; } };
+}
+
+/**
+ * Extracts the first balanced JSON object from a tool-call body. Agy can append
+ * non-JSON bytes after the object, so parsing the whole XML body is too strict.
+ */
+export function extractBalancedJsonObject(value) {
+  if (typeof value !== "string") return null;
+  const start = value.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < value.length; i++) {
+    const char = value[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+    } else if (char === "{") {
+      depth++;
+    } else if (char === "}") {
+      depth--;
+      if (depth === 0) return value.slice(start, i + 1);
+      if (depth < 0) return null;
+    }
+  }
+  return null;
+}
+
+/** Escapes literal JSON control characters that Agy sometimes places in strings. */
+export function sanitizeJsonControlCharacters(value) {
+  if (typeof value !== "string") return value;
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (const char of value) {
+    if (inString) {
+      if (escaped) {
+        out += char;
+        escaped = false;
+      } else if (char === "\\") {
+        out += char;
+        escaped = true;
+      } else if (char === '"') {
+        out += char;
+        inString = false;
+      } else if (char === "\n" || char === "\r") {
+        out += "\\n";
+      } else if (char.charCodeAt(0) < 0x20) {
+        out += JSON.stringify(char).slice(1, -1);
+      } else {
+        out += char;
+      }
+    } else {
+      out += char;
+      if (char === '"') inString = true;
+    }
+  }
+  return out;
 }
 
 /** Parses one JSON body inside `<zenith_tool_call>...</zenith_tool_call>` into an OpenAI tool_call object, or null if invalid. */
 export function parseToolCallPayload(rawJson) {
-  if (typeof rawJson !== "string") return null;
-  const trimmed = rawJson.trim();
-  if (!trimmed) return null;
+  const objectJson = extractBalancedJsonObject(rawJson);
+  if (!objectJson) return null;
   let parsed;
   try {
-    parsed = JSON.parse(trimmed);
+    parsed = JSON.parse(sanitizeJsonControlCharacters(objectJson));
   } catch {
     return null;
   }
@@ -54,10 +117,11 @@ export function parseToolCallPayload(rawJson) {
   };
 }
 
-/** Extracts all valid `<zenith_tool_call>...</zenith_tool_call>` blocks and returns remaining plain text. */
+/** Extracts tool-call blocks and reports malformed blocks without returning them as text. */
 export function parseZenithToolCalls(rawText) {
-  if (typeof rawText !== "string" || !rawText) return { text: "", toolCalls: [] };
+  if (typeof rawText !== "string" || !rawText) return { text: "", toolCalls: [], malformed: false };
   const toolCalls = [];
+  let malformed = false;
   let out = "";
   let cursor = 0;
   while (cursor < rawText.length) {
@@ -66,24 +130,22 @@ export function parseZenithToolCalls(rawText) {
       out += rawText.slice(cursor);
       break;
     }
+    out += rawText.slice(cursor, openIdx);
     const closeIdx = rawText.indexOf(ZENITH_TOOL_CALL_CLOSE, openIdx + ZENITH_TOOL_CALL_OPEN.length);
     if (closeIdx === -1) {
-      out += rawText.slice(cursor);
+      malformed = true;
       break;
     }
-    out += rawText.slice(cursor, openIdx);
     const inner = rawText.slice(openIdx + ZENITH_TOOL_CALL_OPEN.length, closeIdx);
     const toolCall = parseToolCallPayload(inner);
-    if (toolCall) {
-      toolCalls.push(toolCall);
-    } else {
-      out += rawText.slice(openIdx, closeIdx + ZENITH_TOOL_CALL_CLOSE.length);
-    }
+    if (toolCall) toolCalls.push(toolCall);
+    else malformed = true;
     cursor = closeIdx + ZENITH_TOOL_CALL_CLOSE.length;
   }
   return {
     text: toolCalls.length > 0 ? out.trim() : out,
     toolCalls,
+    malformed,
   };
 }
 
@@ -91,7 +153,7 @@ export function parseZenithToolCalls(rawText) {
  * Streaming parser that holds partial `<zenith_tool_call>` prefixes across chunks
  * so raw XML sentinel tags never leak into `delta.content`.
  */
-export function createToolCallStreamParser({ onText, onToolCall, onBufferOverflow, maxBufferedBytes = 1_048_576 } = {}) {
+export function createToolCallStreamParser({ onText, onToolCall, onMalformed, onBufferOverflow, maxBufferedBytes = 1_048_576 } = {}) {
   let buf = "";
   let inTag = false;
 
@@ -131,7 +193,7 @@ export function createToolCallStreamParser({ onText, onToolCall, onBufferOverflo
           inTag = false;
           const toolCall = parseToolCallPayload(inner);
           if (toolCall) onToolCall?.(toolCall);
-          else onText?.(`${ZENITH_TOOL_CALL_OPEN}${inner}${ZENITH_TOOL_CALL_CLOSE}`);
+          else onMalformed?.();
           continue;
         }
         if (maxBufferedBytes && Buffer.byteLength(buf, "utf8") > maxBufferedBytes) {
@@ -144,13 +206,14 @@ export function createToolCallStreamParser({ onText, onToolCall, onBufferOverflo
     },
     flush() {
       if (!buf) {
+        if (inTag) onMalformed?.();
         inTag = false;
         return;
       }
-      const remaining = inTag ? `${ZENITH_TOOL_CALL_OPEN}${buf}` : buf;
+      if (inTag) onMalformed?.();
+      else onText?.(buf);
       buf = "";
       inTag = false;
-      onText?.(remaining);
     },
   };
 }

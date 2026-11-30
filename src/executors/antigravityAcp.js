@@ -79,6 +79,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   let settled = false;
   let overflowed = false;
   let toolCallCount = 0;
+  let malformedToolCall = false;
   let emittedMessageText = false;
   let sawNativeToolCall = false;
   let consumerCancelled = false;
@@ -148,6 +149,9 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
         maxBufferedBytes: MAX_STREAM_TEXT_BYTES,
         onText(text) {
           if (text) emitDeltaWithLimit({ content: text }, Buffer.byteLength(text, "utf8"));
+        },
+        onMalformed() {
+          malformedToolCall = true;
         },
         onToolCall(toolCall) {
           const idx = toolCallCount++;
@@ -232,12 +236,17 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           promptDispatched = true;
           let result = await client.prompt({ sessionId, prompt: [{ type: "text", text: body.promptText }] });
           if (consumerCancelled || settled || overflowed) return;
-          if (hasTools && result?.stopReason === "end_turn" && sawNativeToolCall && !emittedMessageText && toolCallCount === 0 && !signal?.aborted) {
-            result = await client.prompt({ sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output your intended tool call now using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text.' }] });
+          if (toolParser) {
+            toolParser.flush();
+            if (overflowed || settled || consumerCancelled) return;
+          }
+          if (hasTools && result?.stopReason === "end_turn" && (malformedToolCall || (sawNativeToolCall && !emittedMessageText && toolCallCount === 0)) && !signal?.aborted) {
+            malformedToolCall = false;
+            result = await client.prompt({ sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output exactly one valid tool call using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text. Do not emit malformed or unclosed tool-call tags.' }] });
             if (consumerCancelled || settled || overflowed) return;
-            if (sawNativeToolCall && !emittedMessageText && toolCallCount === 0) {
-              finishError("acp_empty_tool_turn", "ACP returned an empty native-tool turn after the corrective prompt");
-              turnError = Object.assign(new Error("ACP empty native-tool turn"), { code: "acp_empty_tool_turn" });
+            if (malformedToolCall || (sawNativeToolCall && !emittedMessageText && toolCallCount === 0)) {
+              finishError(malformedToolCall ? "acp_malformed_tool_call" : "acp_empty_tool_turn", malformedToolCall ? "ACP returned a malformed tool call after the corrective prompt" : "ACP returned an empty native-tool turn after the corrective prompt");
+              turnError = Object.assign(new Error(malformedToolCall ? "ACP malformed tool call" : "ACP empty native-tool turn"), { code: malformedToolCall ? "acp_malformed_tool_call" : "acp_empty_tool_turn" });
               return;
             }
           }
@@ -259,10 +268,6 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
             const pendingText = quotaPrefixBuffer;
             quotaPrefixBuffer = "";
             emitChunkText(pendingText);
-            if (overflowed || settled || consumerCancelled) return;
-          }
-          if (toolParser) {
-            toolParser.flush();
             if (overflowed || settled || consumerCancelled) return;
           }
           const finishReason = toolCallCount > 0
@@ -538,12 +543,14 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       maybeAutoSwitchOnLimit({ accountId: ready.accountId, bucket: ready.bucket, resetAt: quota.resetAt });
       return quotaError(ready.accountId, ready.bucket, quota.resetAt);
     }
-    if (hasTools && stopReason === "end_turn" && collector.sawNativeToolCall() && !text && parsed.toolCalls.length === 0) {
-      result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output your intended tool call now using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text.' }] });
+    if (hasTools && stopReason === "end_turn" && (parsed.malformed || (collector.sawNativeToolCall() && !text && parsed.toolCalls.length === 0))) {
+      collector.resetText();
+      result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output exactly one valid tool call using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text. Do not emit malformed or unclosed tool-call tags.' }] });
       if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
       stopReason = result?.stopReason;
       text = collector.text();
       parsed = parseZenithToolCalls(text);
+      if (parsed.malformed) return openAiError("ACP returned a malformed tool call after the corrective prompt", "upstream_error", "acp_malformed_tool_call", 502);
       if (collector.sawNativeToolCall() && !text && parsed.toolCalls.length === 0) return openAiError("ACP returned an empty native-tool turn after the corrective prompt", "upstream_error", "acp_empty_tool_turn", 502);
     }
     const finishReason = mapStopReason(stopReason);
@@ -559,6 +566,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       maybeAutoSwitchOnLimit({ accountId: ready.accountId, bucket: ready.bucket, resetAt: quota.resetAt });
       return quotaError(ready.accountId, ready.bucket, quota.resetAt);
     }
+    if (hasTools) text = parsed.text;
     let message = { role: "assistant", content: text };
     let finalFinishReason = finishReason;
     if (hasTools) {

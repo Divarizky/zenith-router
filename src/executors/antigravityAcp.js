@@ -25,7 +25,8 @@ import {
   markAntigravityAcpAccountLimited,
 } from "../services/antigravityAcp/profiles.js";
 import { getProvider } from "../providers/index.js";
-import { resolveProviderConcurrency } from "../services/trafficGuard.js";
+import { enterProviderSlot, resolveProviderConcurrency } from "../services/trafficGuard.js";
+import { estimateTokens, recordUsage } from "../services/usage.js";
 import { acquirePooledAcpClient, isAntigravityAcpPoolEnabled, releasePooledAcpClient } from "../services/antigravityAcp/pool.js";
 
 const MAX_STREAM_TEXT_BYTES = 1_048_576;
@@ -69,7 +70,7 @@ function errorFrame(code, message) {
   return sseFrame({ error: { message, type: "upstream_error", code } });
 }
 
-function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, pooled = false, thinkingLevel = "none", hasTools = false }) {
+function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, releaseTopology, inputTokens = 0, startTime = Date.now(), pooled = false, thinkingLevel = "none", hasTools = false }) {
   const id = `chatcmpl-acp-${randomUUID()}`;
   const created = Math.floor(Date.now() / 1000);
   let controller;
@@ -82,6 +83,10 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   let malformedToolCall = false;
   let emittedMessageText = false;
   let sawNativeToolCall = false;
+  let outputText = "";
+  let reasoningText = "";
+  let toolCallText = "";
+  let usageRecorded = false;
   let consumerCancelled = false;
   let promptDispatched = false;
   let turnError = null;
@@ -104,9 +109,18 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   };
   const finishError = (code, message) => finish(`${errorFrame(code, message)}data: [DONE]\n\n`);
   let releaseCalled = false;
+  const recordStreamUsage = () => {
+    if (usageRecorded) return;
+    usageRecorded = true;
+    const output = `${outputText}\n${reasoningText}\n${toolCallText}`;
+    if (!promptDispatched && !output) return;
+    recordUsage({ provider: "antigravity", model: body.model, inputTokens, outputTokens: estimateTokens(output), durationMs: Date.now() - startTime, estimated: true });
+  };
   const releaseOnce = (options) => {
     if (releaseCalled) return;
     releaseCalled = true;
+    recordStreamUsage();
+    releaseTopology?.();
     release?.(options);
   };
   const closeClient = () => {
@@ -135,6 +149,9 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
 
   const emitDeltaWithLimit = (delta, byteCount) => {
     if (overflowed || settled || consumerCancelled) return false;
+    if (typeof delta?.content === "string") outputText += delta.content;
+    if (typeof delta?.reasoning_content === "string") reasoningText += delta.reasoning_content;
+    for (const call of delta?.tool_calls || []) toolCallText += `${call?.function?.name || ""}${call?.function?.arguments || ""}`;
     outputBytes += byteCount;
     if (outputBytes > MAX_STREAM_TEXT_BYTES) {
       triggerOutputLimit();
@@ -312,11 +329,13 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
  * possible before session/prompt for a local preflight failure or coded -32000.
  */
 export async function executeAntigravityAcp({ body, signal, createClient = transportFactory || createTrustedClient }) {
+  const startTime = Date.now();
   if (!createClient) return openAiError("No trusted Antigravity ACP worker adapter is configured", "configuration_error", "acp_unavailable", 503);
 
   const normalized = normalizeAcpChatRequest(body);
   if (!normalized.ok) return openAiError(normalized.message, normalized.type, normalized.code, normalized.status);
   const { promptText, promptBlocks, hasImages, ignoredParams, hasTools, systemPromptAppend } = normalized;
+  const inputTokens = estimateTokens(body?.messages) || estimateTokens(promptText);
 
   if (body?.reasoning_effort !== undefined) {
     const norm = normalizeEffort(body.reasoning_effort);
@@ -363,10 +382,20 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     }
     return openAiError("No enabled Antigravity ACP active account is configured", "configuration_error", "acp_active_account_unavailable", 503);
   }
+  const releaseTopologySlot = enterProviderSlot("antigravity");
+  let topologyReleased = false;
+  const releaseTopologyOnce = () => {
+    if (topologyReleased) return;
+    topologyReleased = true;
+    releaseTopologySlot();
+  };
   let modelMissing = false;
   let ready = null;
   for (const { profile, binding } of [candidate]) {
-    if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
+    if (signal?.aborted) {
+      releaseTopologyOnce();
+      return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
+    }
     if (!isAntigravityAcpBindingCurrent(binding)) continue;
     let client;
     let poolLease = null;
@@ -375,6 +404,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       const provider = getProvider("antigravity") || getProvider("antigravity-acp");
       releaseSlot = await acquireAntigravityAcpAccountSlot(profile.id, { cap: resolveProviderConcurrency("antigravity") ?? resolveProviderConcurrency("antigravity-acp") ?? provider?.concurrency ?? 1, timeoutMs: provider?.queueTimeoutMs || 120000, signal });
     } catch (error) {
+      releaseTopologyOnce();
       if (error?.code === "ABORT_ERR") return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       return openAiError("Antigravity ACP account concurrency limit reached", "rate_limit_error", "acp_concurrency_limit", 429, {}, { "Retry-After": "120" });
     }
@@ -492,19 +522,28 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         try { if (!poolLease) await client?.close?.(); } catch {}
         if (poolLease) await releasePooledAcpClient(poolLease, { error: true });
         releaseSlot?.();
+        releaseTopologyOnce?.();
       }
     }
   }
-  if (!ready && modelMissing) return openAiError(`Model '${requestedModel}' is not available on any ACP account`, "invalid_request_error", "model_not_found", 404);
-  if (!ready) return openAiError("No configured Antigravity ACP worker is currently available", "upstream_error", "acp_workers_unavailable", 503);
+  if (!ready && modelMissing) {
+    releaseTopologyOnce();
+    return openAiError(`Model '${requestedModel}' is not available on any ACP account`, "invalid_request_error", "model_not_found", 404);
+  }
+  if (!ready) {
+    releaseTopologyOnce();
+    return openAiError("No configured Antigravity ACP worker is currently available", "upstream_error", "acp_workers_unavailable", 503);
+  }
   if (signal?.aborted) {
     try { await ready.client.close?.(); } catch {}
     ready.release();
+    releaseTopologyOnce();
     return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
   }
 
   if (hasImages && ready.promptCapabilities?.image === false) {
     await ready.release({ error: true });
+    releaseTopologyOnce();
     return openAiError("ACP worker does not support image content", "invalid_request_error", "acp_unsupported_content", 400);
   }
   const effectivePromptBlocks = promptBlocks.map((block) => ({ ...block }));
@@ -528,6 +567,9 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       accountName: ready.accountName,
       bucket: ready.bucket,
       release: ready.release,
+      releaseTopology: releaseTopologyOnce,
+      inputTokens,
+      startTime,
       thinkingLevel: ready.thinkingLevel,
       hasTools,
     });
@@ -587,6 +629,15 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         finalFinishReason = "tool_calls";
       }
     }
+    recordUsage({
+      provider: "antigravity",
+      model: body.model,
+      inputTokens,
+      outputTokens: estimateTokens(`${text}\n${collector.reasoning()}\n${JSON.stringify(parsed.toolCalls || [])}`),
+      reasoningTokens: estimateTokens(collector.reasoning()),
+      durationMs: Date.now() - startTime,
+      estimated: true,
+    });
     return new Response(JSON.stringify({
       id: `chatcmpl-acp-${randomUUID()}`,
       object: "chat.completion",
@@ -611,6 +662,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     unsubscribe?.();
     if (!ready.poolLease) { try { await ready.client.close?.(); } catch {} }
     await ready.release({ error: promptError, promptDispatched, aborted: signal?.aborted });
+    releaseTopologyOnce();
   }
 }
 

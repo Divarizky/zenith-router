@@ -132,7 +132,7 @@ export function effectiveAccountSlotCap(connection) {
   return effectiveAccountConcurrency(connection);
 }
 
-function enterProviderSlot(providerId) {
+export function enterProviderSlot(providerId) {
   const key = String(providerId || "").toLowerCase();
   if (!key) return () => {};
   providerState.set(key, (providerState.get(key) || 0) + 1);

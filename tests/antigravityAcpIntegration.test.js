@@ -26,6 +26,8 @@ import {
   setAntigravityAcpClockForTests,
 } from "../src/services/antigravityAcp/profiles.js";
 import { executeAntigravityAcp, setAntigravityAcpTransportFactory } from "../src/executors/antigravityAcp.js";
+import { getActiveProviders } from "../src/services/trafficGuard.js";
+import { getLastProvider, getRecentUsage } from "../src/services/usage.js";
 import { AntigravityAcpTransport } from "../src/services/antigravityAcp/transport.js";
 import { handleChat } from "../src/gateway/chat.js";
 import { renderProviderDetailPage, handleSaveAntigravityAcp } from "../src/ui/pages/providers.js";
@@ -1330,6 +1332,45 @@ test("ACP thought chunks are forwarded as reasoning_content and do not suppress 
   const { client: streamClient } = fakeToolsClient({ initialize: async () => ({ protocolVersion: 1 }), turns: [{ updates: [{ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "stream thought" } }, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } }] }] });
   const streamed = await executeAntigravityAcp({ body: { ...BODY, stream: true }, createClient: async () => streamClient });
   assert.match(await streamed.text(), /"reasoning_content":"stream thought"/);
+});
+
+test("ACP tracks live topology and records estimated usage for non-stream and stream turns", async () => {
+  await reset([TWO_PROFILES[0]]);
+  let releasePrompt;
+  const promptGate = new Promise((resolve) => { releasePrompt = resolve; });
+  const { client } = fakeClient({
+    prompt: async () => {
+      await promptGate;
+      return { stopReason: "end_turn" };
+    },
+  });
+  const pending = executeAntigravityAcp({ body: BODY, createClient: async () => client });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(getActiveProviders().has("antigravity"), true);
+  releasePrompt();
+  const response = await pending;
+  assert.equal(response.status, 200);
+  assert.equal(getActiveProviders().has("antigravity"), false);
+
+  releasePrompt = null;
+  const streamGate = new Promise((resolve) => { releasePrompt = resolve; });
+  const { client: streamClient } = fakeClient({
+    prompt: async () => {
+      await streamGate;
+      return { stopReason: "end_turn" };
+    },
+  });
+  const streamed = await executeAntigravityAcp({ body: { ...BODY, stream: true }, createClient: async () => streamClient });
+  assert.equal(getActiveProviders().has("antigravity"), true);
+  releasePrompt();
+  assert.equal((await streamed.text()).includes("answer"), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(getActiveProviders().has("antigravity"), false);
+
+  const recent = getRecentUsage(2);
+  assert.equal(recent.length, 2);
+  assert.equal(recent.every((row) => row.provider === "antigravity"), true);
+  assert.equal(getLastProvider(), "antigravity");
 });
 
 test("tools bridge streaming: buffers split <zenith_tool_call> tags without leaking XML into delta.content and emits delta.tool_calls", async () => {

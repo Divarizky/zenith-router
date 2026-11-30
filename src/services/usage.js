@@ -476,7 +476,7 @@ export function getRecentUsage(limit = 10) {
     return (
       db
         .prepare(
-          `SELECT u.model, u.combo_name, u.fallback_from, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.duration_ms, u.timestamp,
+          `SELECT u.model, u.provider, u.combo_name, u.fallback_from, u.input_tokens, u.output_tokens, u.cache_read_tokens, u.duration_ms, u.timestamp,
                   c.name AS connection_name
            FROM usage_history u
            LEFT JOIN connections c ON u.connection_id = c.id

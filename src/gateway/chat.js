@@ -3,6 +3,7 @@ import { FORMATS } from "../translator/index.js";
 import { estimateTokens, normalizeUsage } from "../services/usage.js";
 import { upstreamResponseToOpenAI } from "../services/upstreamResponse.js";
 import { executeAntigravityAcp } from "../executors/antigravityAcp.js";
+import { clientSession } from "./session.js";
 
 const upstreamBaseUrl = (provider) =>
   provider.transport?.baseUrl || "https://api.openai.com/v1/chat/completions";
@@ -18,7 +19,8 @@ export async function handleChat(c) {
     beforeRoute: (body, c) => {
       const model = String(body.model || "");
       if (!/^(?:antigravity|agy|antigravity-acp|agy-acp)\//i.test(model)) return null;
-      return executeAntigravityAcp({ body, signal: c.req.raw.signal });
+      const session = clientSession({ header: (n) => c.req.header(n), body, apiKeyId: c.get("apiKeyId") });
+      return executeAntigravityAcp({ body, signal: c.req.raw.signal, clientSession: session });
     },
     envelope: openAIEnvelope,
     streamFormat: "openai",

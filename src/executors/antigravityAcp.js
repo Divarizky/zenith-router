@@ -27,7 +27,15 @@ import {
 import { getProvider } from "../providers/index.js";
 import { enterProviderSlot, resolveProviderConcurrency } from "../services/trafficGuard.js";
 import { estimateTokens, recordUsage } from "../services/usage.js";
-import { acquirePooledAcpClient, isAntigravityAcpPoolEnabled, releasePooledAcpClient } from "../services/antigravityAcp/pool.js";
+import {
+  acquirePooledAcpClient,
+  isAntigravityAcpPoolEnabled,
+  releasePooledAcpClient,
+  findPooledAcpSession,
+  rememberPooledAcpSession,
+  invalidatePooledAcpSession,
+  hashPooledAcpValue,
+} from "../services/antigravityAcp/pool.js";
 
 const MAX_STREAM_TEXT_BYTES = 1_048_576;
 const warnedSuffixAliases = new Set();
@@ -85,7 +93,7 @@ function errorFrame(code, message) {
   return sseFrame({ error: { message, type: "upstream_error", code } });
 }
 
-function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, releaseTopology, inputTokens = 0, startTime = Date.now(), pooled = false, thinkingLevel = "none", hasTools = false }) {
+function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, releaseTopology, inputTokens = 0, startTime = Date.now(), pooled = false, thinkingLevel = "none", hasTools = false, sessionCache = null }) {
   const id = `chatcmpl-acp-${randomUUID()}`;
   const created = Math.floor(Date.now() / 1000);
   let controller;
@@ -311,6 +319,12 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           const finishReason = toolCallCount > 0
             ? "tool_calls"
             : (["max_tokens", "max_turn_requests"].includes(stopReason) ? "length" : "stop");
+          if (sessionCache) {
+            rememberPooledAcpSession(sessionCache.entry, {
+              ...sessionCache,
+              messageHashes: sessionCache.baseMessages.map(hashPooledAcpValue), assistantHash: hashPooledAcpValue({ role: "assistant", content: outputText }),
+            });
+          }
           finish(`${sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}data: [DONE]\n\n`);
         } catch (error) {
           turnError = error;
@@ -349,8 +363,10 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
  * Runs the one supported OpenAI-shaped ACP model. Worker failover is only
  * possible before session/prompt for a local preflight failure or coded -32000.
  */
-export async function executeAntigravityAcp({ body, signal, createClient = transportFactory || createTrustedClient }) {
+export async function executeAntigravityAcp({ body, signal, clientSession = null, createClient: suppliedCreateClient = undefined }) {
   const startTime = Date.now();
+  const createClient = suppliedCreateClient || transportFactory || createTrustedClient;
+  const usePool = !suppliedCreateClient || Boolean(clientSession?.key && ["header", "body"].includes(clientSession.source));
   if (!createClient) return openAiError("No trusted Antigravity ACP worker adapter is configured", "configuration_error", "acp_unavailable", 503);
 
   const normalized = normalizeAcpChatRequest(body);
@@ -421,6 +437,10 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     let client;
     let poolLease = null;
     let releaseSlot = null;
+    let cachedSession = null;
+    let sessionCacheKey = null;
+    const sessionReuseAllowed = Boolean(clientSession?.key && ["header", "body"].includes(clientSession.source));
+    const systemPromptHash = hashPooledAcpValue(systemPromptAppend);
     try {
       const provider = getProvider("antigravity") || getProvider("antigravity-acp");
       releaseSlot = await acquireAntigravityAcpAccountSlot(profile.id, { cap: resolveProviderConcurrency("antigravity") ?? resolveProviderConcurrency("antigravity-acp") ?? provider?.concurrency ?? 1, timeoutMs: provider?.queueTimeoutMs || 120000, signal });
@@ -433,7 +453,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     let keepClient = false;
     let stage = "preflight";
     try {
-      if (isAntigravityAcpPoolEnabled()) {
+      if (usePool && isAntigravityAcpPoolEnabled()) {
         poolLease = await acquirePooledAcpClient(profile, binding, { createClient });
         client = poolLease.client;
       } else {
@@ -446,7 +466,11 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       if (!isAntigravityAcpBindingCurrent(binding)) continue;
       stage = "session";
       let systemPromptAppliedViaMeta = false;
-      const session = await openAcpSession(client, {
+      cachedSession = sessionReuseAllowed && poolLease
+        ? findPooledAcpSession(poolLease.entry, { clientSession, requestedModel, requestedEffort, systemPromptHash, messages: body.messages })
+        : null;
+      let session = cachedSession?.session;
+      if (!session) session = await openAcpSession(client, {
         signal,
         binding,
         isBindingCurrent: isAntigravityAcpBindingCurrent,
@@ -463,7 +487,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         return openAiError("ACP worker returned an invalid session", "upstream_error", "acp_protocol_error", 502);
       }
       // Refresh this account's catalog from the live session, then require the requested model. No silent default.
-      const catalog = recordAntigravityAcpAccountCatalog(profile.id, session) || parseSessionModelCatalog(session);
+      const catalog = cachedSession?.catalog || recordAntigravityAcpAccountCatalog(profile.id, session) || parseSessionModelCatalog(session);
       if (!catalog || (catalog.method !== "config_option" && !catalog.models.length)) {
         setStatus("ready");
         return openAiError("ACP worker did not report a model catalog; the requested model cannot be selected", "upstream_error", "acp_model_catalog_unavailable", 502);
@@ -483,8 +507,9 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         console.warn(`[acp] deprecated thinking suffix in model ID '${requestedModel}', use reasoning_effort instead`);
       }
 
-      const selectResult = await selectModel(client, session, catalog, resolvedLive);
-      if (catalog.method === "config_option" && Array.isArray(selectResult?.configOptions)) {
+      let selectResult = null;
+      if (!cachedSession) selectResult = await selectModel(client, session, catalog, resolvedLive);
+      if (!cachedSession && catalog.method === "config_option" && Array.isArray(selectResult?.configOptions)) {
         const opt = selectResult.configOptions.find((o) => o?.id === catalog.configId);
         const expectedVal = selectResult.selectedModelValue || (level && entry.variants?.[level]) || entry.id;
         if (opt && opt.currentValue !== undefined && opt.currentValue !== expectedVal) {
@@ -501,6 +526,9 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       if (selectResult?.configOptions) {
         learnAntigravityAcpModelThinking(profile.id, entry.id, selectResult.configOptions);
       }
+      if (poolLease && sessionReuseAllowed) {
+        sessionCacheKey = `${profile.id}:${profile.workerId}:${binding?.generation ?? ""}:${clientSession.key}:${entry.id}:${level || entry.defaultLevel || "none"}:${systemPromptHash}`;
+      }
 
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       if (!isAntigravityAcpBindingCurrent(binding)) continue;
@@ -516,6 +544,8 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
         thinkingLevel: level || "none",
         systemPromptAppliedViaMeta,
         promptCapabilities: session.promptCapabilities || poolLease?.promptCapabilities,
+        sessionCache: sessionReuseAllowed && poolLease ? { entry: poolLease.entry, key: sessionCacheKey, session, catalog, clientSessionKey: clientSession.key, clientSessionSource: clientSession.source, requestedModel, requestedEffort, systemPromptHash, messageHashes: cachedSession?.messageHashes || [], assistantHash: cachedSession?.assistantHash || null } : null,
+        reusedSession: Boolean(cachedSession),
       };
       keepClient = true;
       break;
@@ -567,15 +597,29 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     releaseTopologyOnce();
     return openAiError("ACP worker does not support image content", "invalid_request_error", "acp_unsupported_content", 400);
   }
-  const effectivePromptBlocks = promptBlocks.map((block) => ({ ...block }));
-  if (systemPromptAppend && !ready.systemPromptAppliedViaMeta) {
+  let turnPromptBlocks = promptBlocks;
+  let turnPromptText = promptText;
+  if (ready.reusedSession && ready.sessionCache) {
+    const deltaBody = { ...body, messages: body.messages.slice(ready.sessionCache.matchedPrefixLen ?? ready.sessionCache.messageHashes.length) };
+    const delta = normalizeAcpChatRequest(deltaBody);
+    if (!delta.ok) {
+      invalidatePooledAcpSession(ready.poolLease.entry, ready.sessionCache.key);
+      await ready.release({ error: true });
+      releaseTopologyOnce();
+      return openAiError(delta.message, delta.type, delta.code, delta.status);
+    }
+    turnPromptBlocks = delta.promptBlocks;
+    turnPromptText = delta.promptText;
+  }
+  const effectivePromptBlocks = turnPromptBlocks.map((block) => ({ ...block }));
+  if (!ready.reusedSession && systemPromptAppend && !ready.systemPromptAppliedViaMeta) {
     const firstText = effectivePromptBlocks.find((block) => block.type === "text");
     if (firstText) firstText.text = `${systemPromptAppend}\n\n${firstText.text}`;
     else effectivePromptBlocks.unshift({ type: "text", text: systemPromptAppend });
   }
-  const effectivePromptText = systemPromptAppend && !ready.systemPromptAppliedViaMeta
-    ? `${systemPromptAppend}\n\n${promptText}`
-    : promptText;
+  const effectivePromptText = !ready.reusedSession && systemPromptAppend && !ready.systemPromptAppliedViaMeta
+    ? `${systemPromptAppend}\n\n${turnPromptText}`
+    : turnPromptText;
 
   if (body.stream === true) {
     const response = createStreamingResponse({
@@ -593,6 +637,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       startTime,
       thinkingLevel: ready.thinkingLevel,
       hasTools,
+      sessionCache: ready.sessionCache ? { ...ready.sessionCache, baseMessages: body.messages } : null,
     });
     if (ignoredParams.length) response.headers.set("x-zenith-acp-ignored-params", ignoredParams.join(", "));
     return response;
@@ -652,6 +697,13 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
       }
     }
     const acpUsage = mergeAcpUsage(collector.usage(), mapAcpUsage(result?.usage));
+    if (ready.sessionCache) {
+      rememberPooledAcpSession(ready.poolLease.entry, {
+        ...ready.sessionCache,
+        baseMessages: body.messages,
+        messageHashes: body.messages.map(hashPooledAcpValue), assistantHash: hashPooledAcpValue(message),
+      });
+    }
     recordUsage({
       provider: "antigravity",
       model: body.model,
@@ -680,6 +732,7 @@ export async function executeAntigravityAcp({ body, signal, createClient = trans
     });
   } catch (error) {
     promptError = error;
+    if (ready.sessionCache) invalidatePooledAcpSession(ready.poolLease.entry, ready.sessionCache.key);
     if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
     return openAiError("ACP worker request failed; no automatic replay was attempted", "upstream_error", "acp_outcome_unknown", 502);
   } finally {

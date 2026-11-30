@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { initDb } from "../src/db/index.js";
 import { setSetting } from "../src/services/settings.js";
 import { setAntigravityAcpWorkerLoaderForTests } from "../src/services/antigravityAcp/workers.js";
-import { acquirePooledAcpClient, drainPool, releasePooledAcpClient, resetAntigravityAcpPoolForTests, setAntigravityAcpPoolClientFactoryForTests } from "../src/services/antigravityAcp/pool.js";
+import { acquirePooledAcpClient, drainPool, releasePooledAcpClient, resetAntigravityAcpPoolForTests, setAntigravityAcpPoolClientFactoryForTests, isAntigravityAcpPoolEnabled, findPooledAcpSession, rememberPooledAcpSession, invalidatePooledAcpSession, hashPooledAcpValue } from "../src/services/antigravityAcp/pool.js";
 import { openAcpSession } from "../src/services/antigravityAcp/session.js";
 
 const accountA = "a".repeat(32), accountB = "b".repeat(32);
@@ -19,6 +19,59 @@ async function setup() {
     { workerId: "worker-b", launcher: "/nonexistent/b", isolatedHome: "/b" },
   ]);
 }
+
+test("pool is enabled by default and supports explicit opt-out", async () => {
+  await setup();
+  assert.equal(isAntigravityAcpPoolEnabled(), true);
+  setSetting("antigravity.pool.enabled", "0");
+  assert.equal(isAntigravityAcpPoolEnabled(), false);
+  setSetting("antigravity.pool.enabled", "1");
+  const previous = process.env.ZENITH_AGY_POOL_ENABLED;
+  process.env.ZENITH_AGY_POOL_ENABLED = "0";
+  assert.equal(isAntigravityAcpPoolEnabled(), false);
+  if (previous === undefined) delete process.env.ZENITH_AGY_POOL_ENABLED;
+  else process.env.ZENITH_AGY_POOL_ENABLED = previous;
+});
+
+test("session reuse requires header/body identity and sends only the delta after a matching prefix", async () => {
+  await setup();
+  const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });
+  const firstMessages = [{ role: "user", content: "one" }];
+  const session = { session: { sessionId: "s1" }, clientSessionKey: "conversation-1", clientSessionSource: "header", requestedModel: "flash", requestedEffort: null, systemPromptHash: hashPooledAcpValue("system"), messageHashes: firstMessages.map(hashPooledAcpValue), assistantHash: hashPooledAcpValue({ role: "assistant", content: "answer" }) };
+  rememberPooledAcpSession(lease.entry, { key: "session-key", ...session });
+  const match = findPooledAcpSession(lease.entry, { clientSession: { key: "conversation-1", source: "header" }, requestedModel: "flash", requestedEffort: null, systemPromptHash: hashPooledAcpValue("system"), messages: [...firstMessages, { role: "assistant", content: "answer" }, { role: "user", content: "two" }] });
+  assert.equal(match.session.sessionId, "s1");
+  assert.equal(match.matchedPrefixLen, 2);
+  assert.equal(findPooledAcpSession(lease.entry, { clientSession: { key: "key", source: "apikey" }, requestedModel: "flash", requestedEffort: null, systemPromptHash: hashPooledAcpValue("system"), messages: firstMessages }), null);
+  assert.equal(findPooledAcpSession(lease.entry, { clientSession: { key: "conversation-1", source: null }, requestedModel: "flash", requestedEffort: null, systemPromptHash: hashPooledAcpValue("system"), messages: firstMessages }), null);
+  await releasePooledAcpClient(lease);
+  await drainPool();
+});
+
+test("model, thinking effort, system prompt, and edited history do not reuse a cached session", async () => {
+  await setup();
+  const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });
+  const messages = [{ role: "user", content: "one" }];
+  rememberPooledAcpSession(lease.entry, { key: "session-key", session: { sessionId: "s1" }, clientSessionKey: "conversation-1", clientSessionSource: "body", requestedModel: "flash", requestedEffort: "medium", systemPromptHash: hashPooledAcpValue("system"), messageHashes: messages.map(hashPooledAcpValue), assistantHash: null });
+  const base = { clientSession: { key: "conversation-1", source: "body" }, systemPromptHash: hashPooledAcpValue("system"), messages };
+  assert.equal(findPooledAcpSession(lease.entry, { ...base, requestedModel: "pro", requestedEffort: "medium" }), null);
+  assert.equal(findPooledAcpSession(lease.entry, { ...base, requestedModel: "flash", requestedEffort: "high" }), null);
+  assert.equal(findPooledAcpSession(lease.entry, { ...base, requestedModel: "flash", requestedEffort: "medium", systemPromptHash: hashPooledAcpValue("changed") }), null);
+  assert.equal(findPooledAcpSession(lease.entry, { ...base, requestedModel: "flash", requestedEffort: "medium", messages: [{ role: "user", content: "edited" }] }), null);
+  await releasePooledAcpClient(lease);
+  await drainPool();
+});
+
+test("reused session can be invalidated after prompt error or abort", async () => {
+  await setup();
+  const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });
+  rememberPooledAcpSession(lease.entry, { key: "session-key", session: { sessionId: "s1" }, clientSessionKey: "conversation-1", clientSessionSource: "header", requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messageHashes: [] });
+  assert.ok(findPooledAcpSession(lease.entry, { clientSession: { key: "conversation-1", source: "header" }, requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messages: [] }));
+  invalidatePooledAcpSession(lease.entry, "session-key");
+  assert.equal(findPooledAcpSession(lease.entry, { clientSession: { key: "conversation-1", source: "header" }, requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messages: [] }), null);
+  await releasePooledAcpClient(lease);
+  await drainPool();
+});
 
 test("warm lease reuses initialized process while session state remains caller-owned", async () => {
   await setup();

@@ -204,6 +204,8 @@ test("prepare - lets the per-request token saver header disable compaction", () 
     JSON.stringify(compacted.upstreamPayload),
     JSON.stringify(disabled.upstreamPayload)
   );
+  assert.ok(compacted.tokenSaverStats.savedChars > 0);
+  assert.ok(compacted.tokenSaverStats.savedTokens > 0);
 });
 
 test("POST /v1/messages - never asks the upstream for a usage chunk", async () => {  initDb(":memory:");

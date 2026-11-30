@@ -215,7 +215,7 @@ export async function relayClientRequest(c, spec) {
       return withRequestId(routed.response, requestId);
     }
 
-    const { provider, targetModel, targetFormat, upstreamRes, connection, startTime, comboName, fallbackFrom, toolNames } = routed;
+    const { provider, targetModel, targetFormat, upstreamRes, connection, startTime, comboName, fallbackFrom, toolNames, tokenSaverStats } = routed;
     const apiKeyId = c.get("apiKeyId") || null;
 
     if (body.stream) {

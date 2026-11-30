@@ -1,5 +1,6 @@
-import { condenseMessages } from "./rtk.js";
+import { condenseMessages, condenseResponsesInput, condenseGeminiContents } from "./rtk.js";
 import { injectCaveman } from "./caveman.js";
+import { FORMATS, normalizeFormat } from "../translator/formats.js";
 
 /**
  * Token saver: the one place that shapes the text of a request.
@@ -19,32 +20,71 @@ import { injectCaveman } from "./caveman.js";
  * RTK runs unless disabled; Caveman changes the agent's own system prompt and
  * therefore only runs when explicitly opted in.
  */
+function emptyPipelineStats() {
+  return { savedChars: 0, savedTokens: 0, rtkApplied: false, cavemanApplied: false };
+}
+
 export function applyTokenSaver(body, format = "openai", options = {}) {
-  if (!body || typeof body !== "object") return body;
+  if (!body || typeof body !== "object") {
+    return options.stats ? { body, stats: emptyPipelineStats() } : body;
+  }
 
   // Bypass if explicitly disabled via option or header
   if (options.enabled === false || options.headerDisabled === true) {
-    return body;
+    return options.stats ? { body, stats: emptyPipelineStats() } : body;
   }
 
   try {
+    const normalizedFormat = String(format).toLowerCase();
+    const knownFormat = [
+      FORMATS.OPENAI,
+      FORMATS.CLAUDE,
+      FORMATS.OPENAI_RESPONSES,
+      "responses",
+      FORMATS.GEMINI,
+      "cloudcode",
+      FORMATS.KIRO,
+      "codewhisperer",
+    ].includes(normalizedFormat);
+    const targetFormat = knownFormat ? normalizeFormat(format) : format;
     let optimized = { ...body };
+    const stats = { savedChars: 0, savedTokens: 0, rtkApplied: false, cavemanApplied: false };
 
-    // 1. RTK: Condense repeating lines in user-typed messages
-    if (options.rtk !== false && Array.isArray(optimized.messages)) {
-      const { messages } = condenseMessages(optimized.messages);
-      optimized.messages = messages;
+    // 1. RTK: condense user text in the native target format.
+    if (options.rtk !== false) {
+      if (Array.isArray(optimized.messages)) {
+        const result = condenseMessages(optimized.messages);
+        optimized.messages = result.messages;
+        stats.savedChars += result.totalSavedChars;
+        stats.rtkApplied ||= result.totalSavedChars > 0;
+      } else if (targetFormat === "openai-responses" && optimized.input !== undefined) {
+        const result = condenseResponsesInput(optimized.input);
+        optimized.input = result.input;
+        stats.savedChars += result.totalSavedChars;
+        stats.rtkApplied ||= result.totalSavedChars > 0;
+      } else if (targetFormat === "gemini" && Array.isArray(optimized.contents)) {
+        const result = condenseGeminiContents(optimized.contents);
+        optimized.contents = result.contents;
+        stats.savedChars += result.totalSavedChars;
+        stats.rtkApplied ||= result.totalSavedChars > 0;
+      }
+      stats.savedTokens = Math.ceil(stats.savedChars / 4);
     }
 
-    // 2. Caveman: Inject conciseness prompt (opt-in)
+    // 2. Caveman: inject conciseness prompt (opt-in).
     if (options.caveman === true) {
-      optimized = injectCaveman(optimized, format);
+      const before = optimized;
+      optimized = injectCaveman(optimized, targetFormat);
+      stats.cavemanApplied = optimized !== before;
     }
 
+    if (options.stats) {
+      return { body: optimized, stats: { ...stats, savedTokens: Math.ceil(stats.savedChars / 4) } };
+    }
     return optimized;
   } catch (err) {
     console.error("[zenith] Token saver pipeline failed, failing open:", err.message);
-    return body;
+    return options.stats ? { body, stats: emptyPipelineStats() } : body;
   }
 }
 

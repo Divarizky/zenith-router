@@ -4,7 +4,7 @@ import { translateRequest, FORMATS } from "../translator/index.js";
 import { repairClaudeToolPairing } from "../translator/toolPairing.js";
 import { applyTokenSaver, tokenSaverOptions } from "../services/tokenSaver.js";
 import { captureLine } from "../services/logger.js";
-import { getAllSettings } from "../services/settings.js";
+import { getTokenSaverSettings } from "../services/settings.js";
 
 const ANTHROPIC_VERSION = "2023-06-01";
 
@@ -61,11 +61,16 @@ export function prepareUpstreamRequest({
     }
   }
 
-  const upstreamPayload = applyTokenSaver(
+  const tokenSaverResult = applyTokenSaver(
     translatedPayload,
     targetFormat,
-    tokenSaverOptions(getAllSettings(), tokenSaverHeader)
+    { ...tokenSaverOptions(getTokenSaverSettings(), tokenSaverHeader), stats: true }
   );
+  const upstreamPayload = tokenSaverResult.body;
+  const tokenSaverStats = tokenSaverResult.stats || { savedChars: 0, savedTokens: 0, rtkApplied: false, cavemanApplied: false };
+  if (tokenSaverStats.savedChars > 0) {
+    captureLine(`[TOKEN-SAVER] saved_chars=${tokenSaverStats.savedChars} estimated_tokens=${tokenSaverStats.savedTokens}`);
+  }
 
   // metadata.user_id carries the client's account/session identity. Only Claude
   // upstream needs it, and it must stay consistent with the session id header.
@@ -95,6 +100,7 @@ export function prepareUpstreamRequest({
     targetFormat,
     upstreamStream,
     upstreamPayload,
+    tokenSaverStats,
     // Set only when the translator built the adaptive body (non-Claude source).
     // A native Claude passthrough keeps its own headers.
     adaptiveThinking: provider.id === "claude" && sourceFormat !== FORMATS.CLAUDE && upstreamPayload?.thinking?.type === "adaptive",

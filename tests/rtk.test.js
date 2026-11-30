@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert";
-import { condenseContent, condenseMessages } from "../src/services/rtk.js";
+import { condenseContent, condenseMessages, condenseResponsesInput, condenseGeminiContents } from "../src/services/rtk.js";
 
 test("rtk service - suppresses consecutive duplicate lines", () => {
   const repeatingLog = [
@@ -90,4 +90,26 @@ test("rtk service - condenseMessages processes messages array and tracks metrics
   assert.ok(result.totalSavedTokens > 0);
   assert.ok(result.messages[1].content.includes("duplicate lines suppressed"));
   assert.ok(result.messages[1].content.includes("Done"));
+});
+
+test("rtk service - condenses Responses user input but preserves non-user items", () => {
+  const line = "a long repeated Responses input line";
+  const result = condenseResponsesInput([
+    { type: "message", role: "user", content: `${line}\n${line}\n${line}` },
+    { type: "function_call_output", output: `${line}\n${line}\n${line}` },
+  ]);
+  assert.ok(result.input[0].content.includes("duplicate lines suppressed"));
+  assert.strictEqual(result.input[1].output, `${line}\n${line}\n${line}`);
+  assert.ok(result.totalSavedChars > 0);
+});
+
+test("rtk service - condenses Gemini user text parts only", () => {
+  const line = "a long repeated Gemini input line";
+  const result = condenseGeminiContents([
+    { role: "user", parts: [{ text: `${line}\n${line}\n${line}` }] },
+    { role: "model", parts: [{ text: `${line}\n${line}\n${line}` }] },
+  ]);
+  assert.ok(result.contents[0].parts[0].text.includes("duplicate lines suppressed"));
+  assert.strictEqual(result.contents[1].parts[0].text, `${line}\n${line}\n${line}`);
+  assert.ok(result.totalSavedChars > 0);
 });

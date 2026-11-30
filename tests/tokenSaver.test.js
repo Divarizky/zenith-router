@@ -25,6 +25,27 @@ test("tokenSaver pipeline - applies both RTK and Caveman", () => {
   assert.ok(optimized.messages[0].content.includes("minimal filler"));
 });
 
+test("tokenSaver pipeline - returns savings stats when requested", () => {
+  const line = "a long repeated token saver input line";
+  const result = applyTokenSaver(
+    { messages: [{ role: "user", content: `${line}\n${line}\n${line}` }] },
+    "openai",
+    { stats: true }
+  );
+  assert.ok(result.body.messages[0].content.includes("duplicate lines suppressed"));
+  assert.ok(result.stats.savedChars > 0);
+  assert.ok(result.stats.savedTokens > 0);
+  assert.strictEqual(result.stats.rtkApplied, true);
+});
+
+test("tokenSaver pipeline - applies RTK to Responses and Gemini formats", () => {
+  const line = "a long repeated native format input line";
+  const responses = applyTokenSaver({ input: [{ type: "message", role: "user", content: `${line}\n${line}\n${line}` }] }, "openai-responses");
+  assert.ok(responses.input[0].content.includes("duplicate lines suppressed"));
+  const gemini = applyTokenSaver({ contents: [{ role: "user", parts: [{ text: `${line}\n${line}\n${line}` }] }] }, "gemini");
+  assert.ok(gemini.contents[0].parts[0].text.includes("duplicate lines suppressed"));
+});
+
 test("tokenSaver pipeline - Caveman is off unless explicitly enabled", () => {
   const body = { model: "gpt-4o", messages: [{ role: "user", content: "hello" }] };
   const optimized = applyTokenSaver(body, "openai");

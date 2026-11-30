@@ -211,7 +211,7 @@ function prepareMember(provider, targetModel, endpoint) {
 }
 
 async function runPreparedMember(prepared, provider, targetModel, endpoint) {
-  const { targetFormat, upstreamStream, upstreamPayload, baseHeaders, executor, startTime, resolveUrl, effort, toolNames, adaptiveThinking } = prepared;
+  const { targetFormat, upstreamStream, upstreamPayload, baseHeaders, executor, startTime, resolveUrl, effort, toolNames, adaptiveThinking, tokenSaverStats } = prepared;
 
   if (provider.id === "opencode" && getOpencodeEgressPolicy() === "require") endpoint.requireProxy = true;
   const result = await executeWithFallback({
@@ -247,6 +247,7 @@ async function runPreparedMember(prepared, provider, targetModel, endpoint) {
     connection: result.connection,
     startTime,
     toolNames,
+    tokenSaverStats,
   };
 }
 

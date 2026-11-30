@@ -134,40 +134,79 @@ export function condenseContent(text) {
  * Exported for the unit tests of this pure function; the pipeline entry point
  * is `applyTokenSaver` in tokenSaver.js, not this file.
  */
+function emptyStats() {
+  return { totalSavedChars: 0, totalSavedTokens: 0 };
+}
+
+function addStats(stats, result) {
+  stats.totalSavedChars += result.savedChars;
+}
+
+function condenseTextValue(value, stats) {
+  if (typeof value !== "string") return value;
+  const result = condenseContent(value);
+  addStats(stats, result);
+  return result.condensedText;
+}
+
+function condenseUserContent(content, stats, partType = "text") {
+  if (typeof content === "string") return condenseTextValue(content, stats);
+  if (!Array.isArray(content)) return content;
+
+  return content.map((part) => {
+    if (!part || typeof part !== "object" || typeof part.text !== "string") return part;
+    if (part.type !== undefined && part.type !== partType && part.type !== "text" && part.type !== "input_text") return part;
+    return { ...part, text: condenseTextValue(part.text, stats) };
+  });
+}
+
+/** Condense user messages in OpenAI/Claude-shaped payloads. */
 export function condenseMessages(messages) {
-  if (!Array.isArray(messages)) {
-    return { messages, totalSavedChars: 0, totalSavedTokens: 0 };
-  }
+  if (!Array.isArray(messages)) return { messages, ...emptyStats() };
 
-  let totalSavedChars = 0;
-
+  const stats = emptyStats();
   const newMessages = messages.map((msg) => {
-    if (!msg || !msg.content || msg.role !== "user") return msg;
-
-    if (typeof msg.content === "string") {
-      const res = condenseContent(msg.content);
-      totalSavedChars += res.savedChars;
-      return { ...msg, content: res.condensedText };
-    }
-
-    if (Array.isArray(msg.content)) {
-      const newContent = msg.content.map((part) => {
-        if (part && (part.type === "text" || part.type === undefined) && typeof part.text === "string") {
-          const res = condenseContent(part.text);
-          totalSavedChars += res.savedChars;
-          return { ...part, text: res.condensedText };
-        }
-        return part;
-      });
-      return { ...msg, content: newContent };
-    }
-
-    return msg;
+    if (!msg || msg.role !== "user" || !msg.content) return msg;
+    return { ...msg, content: condenseUserContent(msg.content, stats) };
   });
 
   return {
     messages: newMessages,
-    totalSavedChars,
-    totalSavedTokens: Math.ceil(totalSavedChars / 4),
+    ...stats,
+    totalSavedTokens: Math.ceil(stats.totalSavedChars / 4),
   };
+}
+
+/** Condense user input items in the OpenAI Responses request format. */
+export function condenseResponsesInput(input) {
+  const stats = emptyStats();
+  if (typeof input === "string") {
+    const condensed = condenseTextValue(input, stats);
+    return { input: condensed, ...stats, totalSavedTokens: Math.ceil(stats.totalSavedChars / 4) };
+  }
+  if (!Array.isArray(input)) return { input, ...stats };
+
+  const newInput = input.map((item) => {
+    if (!item || item.role !== "user" || !item.content) return item;
+    return { ...item, content: condenseUserContent(item.content, stats, "input_text") };
+  });
+  return { input: newInput, ...stats, totalSavedTokens: Math.ceil(stats.totalSavedChars / 4) };
+}
+
+/** Condense text parts in Gemini user contents without touching model/system turns. */
+export function condenseGeminiContents(contents) {
+  const stats = emptyStats();
+  if (!Array.isArray(contents)) return { contents, ...stats };
+
+  const newContents = contents.map((content) => {
+    if (!content || content.role !== "user" || !Array.isArray(content.parts)) return content;
+    return {
+      ...content,
+      parts: content.parts.map((part) => {
+        if (!part || typeof part.text !== "string") return part;
+        return { ...part, text: condenseTextValue(part.text, stats) };
+      }),
+    };
+  });
+  return { contents: newContents, ...stats, totalSavedTokens: Math.ceil(stats.totalSavedChars / 4) };
 }

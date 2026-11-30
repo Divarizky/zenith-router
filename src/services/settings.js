@@ -58,6 +58,28 @@ const DEFAULT_SETTINGS = {
 };
 
 /**
+ * Read only the settings needed by the hot request path.
+ * Keeping this query narrow avoids materializing unrelated dashboard settings.
+ */
+export function getTokenSaverSettings() {
+  const defaults = {
+    token_saver_rtk: DEFAULT_SETTINGS.token_saver_rtk,
+    token_saver_caveman: DEFAULT_SETTINGS.token_saver_caveman,
+  };
+  try {
+    const db = getDb();
+    const rows = db.prepare(`
+      SELECT key, value FROM settings
+      WHERE key IN ('token_saver_rtk', 'token_saver_caveman')
+    `).all();
+    for (const row of rows) defaults[row.key] = String(row.value);
+    return defaults;
+  } catch {
+    return defaults;
+  }
+}
+
+/**
  * Get all settings as key-value dictionary
  */
 export function getAllSettings() {

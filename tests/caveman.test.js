@@ -112,6 +112,11 @@ test("caveman service - supports Gemini systemInstruction parts", () => {
   assert.deepStrictEqual(snakeCase.system_instruction.parts.at(-1), { text: CAVEMAN_PROMPT });
 });
 
+test("caveman service - supports native format enum values", () => {
+  assert.ok(injectCaveman({ instructions: "Be precise.", input: "Hello" }, "openai-responses").instructions.includes(CAVEMAN_PROMPT));
+  assert.ok(injectCaveman({ contents: [], systemInstruction: { parts: [] } }, "gemini").systemInstruction.parts.at(-1).text === CAVEMAN_PROMPT);
+});
+
 test("caveman service - leaves unknown formats unchanged", () => {
   const body = { messages: [{ role: "user", content: "Hello" }] };
   assert.strictEqual(injectCaveman(body, "unknown-format"), body);

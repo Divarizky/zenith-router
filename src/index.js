@@ -382,7 +382,7 @@ app.post("/dashboard/quota/sync", handleSyncQuotaForm);
 // Manual counterpart of the auto-sync job: refresh every linked provider at once.
 app.post("/dashboard/quota/sync/all", async (c) => {
   try {
-    await syncAllQuotas({ minAgeMs: 0, includeAcp: "active" });
+    await syncAllQuotas({ minAgeMs: 0, includeAcp: "active", allowUsageCommand: true });
   } catch (err) {
     console.error("[zenith] Quota bulk sync failed:", err.message);
   }

@@ -29,7 +29,7 @@ export function getQuotaSyncIntervalMs() {
  * right after a manual sync does not hammer the same endpoint twice.
  * Returns { [connectionId]: { ok, quota? | error? } }.
  */
-export async function syncAllQuotas({ minAgeMs = 0, quiet = false, includeAcp = "none" } = {}) {
+export async function syncAllQuotas({ minAgeMs = 0, quiet = false, includeAcp = "none", allowUsageCommand = false } = {}) {
   if (running) return {};
   running = true;
   const results = {};
@@ -61,7 +61,7 @@ export async function syncAllQuotas({ minAgeMs = 0, quiet = false, includeAcp = 
           if (!acp.email || /^Akun\s+\d+$/i.test(acp.name)) {
             syncAntigravityAcpAccountEmail(acp.id).catch(() => {});
           }
-          const quota = await inspectAntigravityAcpAccountQuota(acp.id, { mode: "quota", force: true });
+          const quota = await inspectAntigravityAcpAccountQuota(acp.id, { mode: "quota", force: true, allowUsageCommand });
           results[`acp-${acp.id}`] = { ok: true, quota };
           synced++;
         } catch (err) {

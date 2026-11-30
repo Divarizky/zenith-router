@@ -14,6 +14,7 @@ import { readAccountToken } from "./tokens.js";
 import { resetAntigravityAcpCatalogForTests, getAntigravityAcpAccountCatalog, invalidateAntigravityAcpAccountCatalog, getAntigravityAcpMergedModels, resolveAntigravityAcpModelRequest } from "./catalog.js";
 
 const ENABLED_SETTING = "antigravity_acp_enabled";
+const QUOTAS_SETTING = "antigravity_acp_quotas";
 const VALID_STATUSES = new Set(["ready", "needs_login", "unavailable"]);
 const profileStatuses = new Map();
 const limitedUntil = new Map();
@@ -45,6 +46,23 @@ export function resetAntigravityAcpRuntimeStateForTests() {
 
 export function getAntigravityAcpProfiles() {
   return getAccounts();
+}
+
+function storedProfileQuotas() {
+  try {
+    const value = JSON.parse(getSetting(QUOTAS_SETTING, "{}"));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Persists the latest ACP `/usage` snapshot in DB settings for the next process. */
+export function saveAntigravityAcpProfileQuota(accountId, quota) {
+  if (!isValidAccountId(accountId) || !quota || typeof quota !== "object") return false;
+  const all = storedProfileQuotas();
+  all[accountId] = quota;
+  return setSetting(QUOTAS_SETTING, JSON.stringify(all)) !== null;
 }
 
 export function getAntigravityAcpConfigGeneration() {
@@ -438,7 +456,7 @@ export function listAntigravityAcpProfiles() {
     enabled: account.enabled,
     status: getAntigravityAcpProfileStatus(account.id),
     limitedUntil: getAntigravityAcpAccountLimitedUntil(account.id),
-    quota: getAntigravityAcpCachedQuota(account.id) || null,
+    quota: getAntigravityAcpCachedQuota(account.id) || storedProfileQuotas()[account.id] || null,
     active: getActiveAntigravityAcpAccountId() === account.id,
     buckets: getAntigravityAcpBucketLimits(account.id),
     inFlight: getAntigravityAcpInFlight(account.id),

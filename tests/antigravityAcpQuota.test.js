@@ -251,7 +251,34 @@ test("g. inspectAntigravityAcpAccountQuota reads tier without sending token-burn
   assert.ok(res.checkedAt);
 });
 
-test("h. inspectAntigravityAcpAccountQuota never prompts for quota windows", async () => {
+test("h. inspectAntigravityAcpAccountQuota prompts only when usage is explicitly allowed and advertised", async () => {
+  let promptCalls = [];
+  let updateListener = null;
+  const usageOutput = `### Quota Limits\n- **Gemini Models**\n  - **Five Hour Limit Remaining:** 73% remaining (resets Nov 27, 2026, 14:00 UTC)`;
+  const createClient = async () => ({
+    cwd: "/tmp",
+    onUpdate: (listener) => { updateListener = listener; },
+    initialize: async () => ({ protocolVersion: 1 }),
+    newSession: async () => {
+      updateListener?.({ type: "available_commands_update", availableCommands: ["/USAGE", "help"] });
+      return { sessionId: "s-allowed" };
+    },
+    prompt: async (args) => {
+      promptCalls.push(args);
+      return { text: usageOutput };
+    },
+    close: async () => {},
+  });
+
+  const res = await inspectAntigravityAcpAccountQuota("acc-allowed", { createClient, allowUsageCommand: true, force: true });
+  assert.equal(promptCalls.length, 1);
+  assert.equal(promptCalls[0].prompt[0].text, "/usage");
+  assert.equal(res.windows.length, 1);
+  assert.equal(res.windows[0].remainingPercent, 73);
+  assert.equal(res.quotas["window_0_gemini_models_five_hour_limit"].remainingPercentage, 73);
+});
+
+test("h2. inspectAntigravityAcpAccountQuota never prompts for quota windows", async () => {
   let updateListener = null;
 
   const usageOutput = `
@@ -279,11 +306,30 @@ test("h. inspectAntigravityAcpAccountQuota never prompts for quota windows", asy
     close: async () => {},
   });
 
-  const res = await inspectAntigravityAcpAccountQuota("acc-zero", { createClient });
+  const res = await inspectAntigravityAcpAccountQuota("acc-zero", { createClient, allowUsageCommand: true });
 
   assert.equal(res.status, "ready");
   assert.equal(res.resetAt, null);
   assert.equal(getAntigravityAcpCachedQuota("acc-zero")?.status, "ready");
+});
+
+test("h3. advertised commands without usage fail closed", async () => {
+  let promptCalls = 0;
+  let updateListener = null;
+  const createClient = async () => ({
+    cwd: "/tmp",
+    onUpdate: (listener) => { updateListener = listener; },
+    initialize: async () => ({ protocolVersion: 1 }),
+    newSession: async () => {
+      updateListener?.({ type: "available_commands_update", availableCommands: ["help", "/status"] });
+      return { sessionId: "s-no-usage" };
+    },
+    prompt: async () => { promptCalls++; return {}; },
+    close: async () => {},
+  });
+  const res = await inspectAntigravityAcpAccountQuota("acc-no-usage", { createClient, allowUsageCommand: true, force: true });
+  assert.equal(promptCalls, 0);
+  assert.deepEqual(res.windows, []);
 });
 
 test("i. inspectAntigravityAcpAccountQuota does not prompt in ACP v1", async () => {

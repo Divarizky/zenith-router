@@ -234,7 +234,16 @@ export function getAllQuotaStatus() {
     for (const account of acpAccounts) {
       const labels = getAntigravityAcpTokenUsage(account.id);
       const sourceBuckets = account.quota?.buckets || {};
-      const quotaRows = Object.fromEntries([["gemini", "Gemini Models"], ["claude_gpt", "Claude & GPT"]].map(([key, displayName]) => {
+      const realQuotas = account.quota?.quotas && Object.keys(account.quota.quotas).length > 0 ? account.quota.quotas : null;
+      const quotaRows = realQuotas
+        ? Object.fromEntries(Object.entries(realQuotas).map(([key, row]) => {
+          const text = `${key} ${row?.displayName || ""}`.toLowerCase();
+          const bucketKey = text.includes("claude") || text.includes("gpt") ? "claude_gpt" : "gemini";
+          const bucketLimited = sourceBuckets[bucketKey]?.status === "limited";
+          const limited = account.status === "limited" || bucketLimited;
+          return [key, limited ? { ...row, remaining: 0, remainingPercentage: 0, usedLabel: "Limited", resetAt: row?.resetAt || sourceBuckets[bucketKey]?.resetAt || account.limitedUntil || null } : row];
+        }))
+        : Object.fromEntries([["gemini", "Gemini Models"], ["claude_gpt", "Claude & GPT"]].map(([key, displayName]) => {
         const bucket = sourceBuckets[key] || {};
         const resetAt = bucket.resetAt || account.limitedUntil || null;
         const limited = (bucket.status === "limited" || account.status === "limited") && (!resetAt || Number(resetAt) > Date.now());
@@ -281,7 +290,7 @@ export async function handleSyncQuotaForm(c) {
   if (rawId.startsWith("acp-")) {
     const acpAccountId = rawId.slice(4);
     try {
-      await inspectAntigravityAcpAccountQuota(acpAccountId, { mode: "quota", force: true });
+      await inspectAntigravityAcpAccountQuota(acpAccountId, { mode: "quota", force: true, allowUsageCommand: true });
       const accounts = getAccounts();
       const acct = accounts.find((a) => a.id === acpAccountId);
       if (!acct?.email || /^Akun\s+\d+$/i.test(acct?.name)) {

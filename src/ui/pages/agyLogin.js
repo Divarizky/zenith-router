@@ -99,7 +99,7 @@ export async function handleAgyAccountCheckQuota(c) {
   if (Date.now() - (checkedAt.get(id) || 0) < 30000) return c.redirect(`${BACK}?acp_notice=err_rate`);
   checkedAt.set(id, Date.now());
   try {
-    const result = await inspectAntigravityAcpAccountQuota(id, { mode: "both", force: true });
+    const result = await inspectAntigravityAcpAccountQuota(id, { mode: "both", force: true, allowUsageCommand: true });
     return c.redirect(`${BACK}?acp_notice=${result?.status === "unknown" ? "err_generic" : "quota_checked"}`);
   } catch (err) { console.error(`[zenith] ACP Quota inspect failed for ${id}:`, err.message); }
   return c.redirect(`${BACK}?acp_notice=err_generic`);

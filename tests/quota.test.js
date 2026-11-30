@@ -146,6 +146,24 @@ test("quota service - getAllQuotaStatus includes virtual connection for ACP acco
   assert.strictEqual(typeof acpEntry.is_exhausted, "boolean");
 });
 
+test("quota service preserves ACP /usage percentages in virtual connection", async () => {
+  initDb(":memory:");
+  const { setAntigravityAcpProfiles, saveAntigravityAcpProfileQuota } = await import("../src/services/antigravityAcp/profiles.js");
+  const testId = "22223333444455556666777788889999";
+  await setAntigravityAcpProfiles([{ id: testId, name: "ACP Usage", enabled: true }]);
+  saveAntigravityAcpProfileQuota(testId, {
+    status: "ready",
+    planType: "Pro Tier",
+    checkedAt: Date.now(),
+    quotas: { window_0_gemini_five_hour_limit: { displayName: "Gemini Models · Five Hour Limit", remainingPercentage: 73, usedLabel: "27% used", resetAt: "2026-11-27T14:00:00.000Z" } },
+    buckets: { gemini: { remainingPercent: 73, status: "ready", resetAt: "2026-11-27T14:00:00.000Z" } },
+  });
+  const entry = getAllQuotaStatus().find((item) => item.id === `acp-${testId}`);
+  assert.equal(entry.quota.quotas.window_0_gemini_five_hour_limit.remainingPercentage, 73);
+  assert.equal(entry.quota.quotas.window_0_gemini_five_hour_limit.usedLabel, "27% used");
+  assert.equal(entry.quota.buckets.gemini.status, "ready");
+});
+
 test("quota service aggregates Antigravity provider tokens by model pool and time window", () => {
   const now = 2_000_000_000_000;
   const insert = getDb().prepare("INSERT INTO usage_history (provider, model, total_tokens, timestamp) VALUES (?, ?, ?, ?)");

@@ -1,7 +1,7 @@
 import { workerIdForAccount } from "./accounts.js";
 import { createAntigravityAcpClient } from "./client.js";
 import { createAntigravityAcpTransport } from "./transport.js";
-import { getAntigravityAcpBucketLimits, markAntigravityAcpAccountLimited, releaseAntigravityAcpAccountLimit } from "./profiles.js";
+import { getAntigravityAcpBucketLimits, markAntigravityAcpAccountLimited, releaseAntigravityAcpAccountLimit, saveAntigravityAcpProfileQuota } from "./profiles.js";
 import { parseGroupModelsNote, normalizeGroupKey, bucketForModel } from "./buckets.js";
 import { recordAntigravityAcpAccountCatalog, probeSessionPerModelThinking } from "./catalog.js";
 import { openAcpSession } from "./session.js";
@@ -217,11 +217,12 @@ export function clearAntigravityAcpQuotaCacheForTests() {
 export async function inspectAntigravityAcpAccountQuota(
   accountId,
   {
-    mode = "both",
+    mode = "quota",
     createClient = defaultCreateClient,
     timeoutMs = DEFAULT_QUOTA_TIMEOUT_MS,
     ttlMs = DEFAULT_QUOTA_TTL_MS,
     force = false,
+    allowUsageCommand = false,
   } = {},
 ) {
   if (!force) {
@@ -229,8 +230,9 @@ export async function inspectAntigravityAcpAccountQuota(
     if (cached) return cached;
   }
 
-  if (inFlightProbes.has(accountId)) {
-    return inFlightProbes.get(accountId);
+  const flightKey = `${accountId}:${allowUsageCommand ? "usage" : "passive"}`;
+  if (inFlightProbes.has(flightKey)) {
+    return inFlightProbes.get(flightKey);
   }
 
   const probePromise = (async () => {
@@ -254,7 +256,8 @@ export async function inspectAntigravityAcpAccountQuota(
         return { status: "unknown", reason: "timeout", resetAt: null, checkedAt: Date.now() };
       }
 
-      // Observe only passive ACP updates; quota sync never sends an LLM prompt.
+      // Observe ACP updates. `/usage` remains opt-in and is guarded by the
+      // explicitly advertised command list to prevent accidental token burn.
       let usageText = "";
       let availableCommands = null;
       if (typeof client.onUpdate === "function") {
@@ -265,7 +268,10 @@ export async function inspectAntigravityAcpAccountQuota(
             const kind = u.sessionUpdate || u.type;
             if (kind === "available_commands_update") {
               if (Array.isArray(u.availableCommands)) {
-                availableCommands = u.availableCommands.map((c) => (typeof c === "string" ? c : c?.name || ""));
+                availableCommands = u.availableCommands
+                  .map((c) => (typeof c === "string" ? c : c?.name || ""))
+                  .map((c) => String(c).trim().replace(/^\/+/, "").toLowerCase())
+                  .filter(Boolean);
               }
             } else if (kind === "agent_message_chunk") {
               const chunkText = typeof u.content?.text === "string"
@@ -320,7 +326,17 @@ export async function inspectAntigravityAcpAccountQuota(
         return result;
       }
 
-      // Deliberately do not send `/usage` as an LLM prompt. Session metadata is the safe sync path.
+      if (allowUsageCommand && Array.isArray(availableCommands) && availableCommands.includes("usage")) {
+        const promptResp = await client.prompt({
+          sessionId: session.sessionId,
+          prompt: [{ type: "text", text: "/usage" }],
+        });
+        const directText = [promptResp?.message, promptResp?.text]
+          .map((value) => typeof value === "string" ? value : typeof value?.text === "string" ? value.text : "")
+          .filter(Boolean)
+          .join("\n");
+        if (directText) usageText += (usageText ? "\n" : "") + directText;
+      }
 
       // Parse usage output if present
       if (usageText && usageText.includes("### Quota Limits")) {
@@ -375,6 +391,7 @@ export async function inspectAntigravityAcpAccountQuota(
           const resetAt = earliestResetAt;
           const result = { status, resetAt, planType, windows, groupModels: groupModels || {}, quotas, buckets, checkedAt: Date.now() };
           quotaCache.set(accountId, result);
+          saveAntigravityAcpProfileQuota(accountId, result);
           return result;
         }
       }
@@ -404,10 +421,10 @@ export async function inspectAntigravityAcpAccountQuota(
       if (client && typeof client.close === "function") {
         try { await client.close(); } catch {}
       }
-      inFlightProbes.delete(accountId);
+      inFlightProbes.delete(flightKey);
     }
   })();
 
-  inFlightProbes.set(accountId, probePromise);
+  inFlightProbes.set(flightKey, probePromise);
   return probePromise;
 }

@@ -1870,7 +1870,7 @@ function quotaRows(q) {
     if (q.buckets && typeof q.buckets === "object" && Object.keys(q.buckets).length > 0) {
       for (const [bKey, bInfo] of Object.entries(q.buckets)) {
         const bLabel = bKey === "claude_gpt" ? "Claude & GPT" : bKey === "gemini" ? "Gemini Models" : bKey;
-        const rem = bInfo?.remainingPercentage ?? bInfo?.remainingPercent ?? (bInfo?.status === "limited" ? 0 : 100);
+        const rem = bInfo?.remainingPercentage ?? bInfo?.remainingPercent ?? (bInfo?.status === "limited" ? 0 : null);
         rows.push({ label: bLabel, remaining: rem, used: bInfo?.usedLabel || (bInfo?.status === "limited" ? "Limited" : `${Math.round(rem)}% remaining`), reset: bInfo?.resetAt || null });
       }
     } else if (q.type === "reset_time") {
@@ -1890,8 +1890,8 @@ function bucketPct(bucket) {
   const value =
     bucket.remainingPercentage != null
       ? Number(bucket.remainingPercentage)
-      : Number(bucket.total) > 0
-        ? (Number(bucket.remaining ?? 0) / Number(bucket.total)) * 100
+      : Number(bucket.total) > 0 && bucket.remaining != null
+        ? (Number(bucket.remaining) / Number(bucket.total)) * 100
         : null;
   if (value == null || Number.isNaN(value)) return null;
   return Math.max(0, Math.min(100, value));
@@ -1993,7 +1993,7 @@ function renderQuotaCard(s, index = 0) {
       </div>
       <div class="q-body">${body}</div>
       <div class="q-foot">
-        <span class="q-updated">${updated}</span>
+        <span class="q-updated">${updated}${q?.passive === true ? ' · <span class="passive-note">LOCAL TELEMETRY</span>' : ""}</span>
         <form action="/dashboard/quota/sync" method="POST" style="margin: 0;">
           <input type="hidden" name="id" value="${escapeHtml(String(s.id || ''))}" />
           <button type="submit" class="btn-sync-channel">

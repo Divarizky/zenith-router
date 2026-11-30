@@ -247,10 +247,11 @@ export function getAllQuotaStatus() {
         const bucket = sourceBuckets[key] || {};
         const resetAt = bucket.resetAt || account.limitedUntil || null;
         const limited = (bucket.status === "limited" || account.status === "limited") && (!resetAt || Number(resetAt) > Date.now());
-        return [key, { ...(bucket.displayName ? bucket : {}), displayName, remaining: limited ? 0 : 100, remainingPercentage: limited ? 0 : 100, usedLabel: limited ? "Limited" : labels[key], resetAt: limited ? resetAt : null }];
+        return [key, { ...(bucket.displayName ? bucket : {}), displayName, remaining: limited ? 0 : null, remainingPercentage: limited ? 0 : null, usedLabel: limited ? "Limited" : `READY · ${labels[key] || ""}`.trim(), resetAt: limited ? resetAt : null }];
       }));
       const qData = {
         unit: "percent",
+        passive: !realQuotas,
         plan: account.quota?.planType || "Antigravity ACP",
         quotas: quotaRows,
         buckets: { ...sourceBuckets, ...quotaRows },

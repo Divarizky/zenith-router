@@ -10,6 +10,7 @@ import {
 } from "../src/services/quota.js";
 import { getActiveConnection } from "../src/services/auth.js";
 import { app } from "../src/index.js";
+import { renderUsagePage } from "../src/ui/pages/usage.js";
 
 test("quota service - syncProviderQuota updates quota cache in SQLite", async () => {
   initDb(":memory:");
@@ -142,7 +143,10 @@ test("quota service - getAllQuotaStatus includes virtual connection for ACP acco
   assert.strictEqual(acpEntry.quota.unit, "percent");
   assert.strictEqual(acpEntry.quota.plan, "Antigravity ACP");
   assert.deepEqual(Object.keys(acpEntry.quota.quotas).sort(), ["claude_gpt", "gemini"]);
-  assert.match(acpEntry.quota.quotas.gemini.usedLabel, /0 tok \(5h\).*0 tok \(7d\)/);
+  assert.equal(acpEntry.quota.passive, true);
+  assert.equal(acpEntry.quota.quotas.gemini.remaining, null);
+  assert.equal(acpEntry.quota.quotas.gemini.remainingPercentage, null);
+  assert.match(acpEntry.quota.quotas.gemini.usedLabel, /READY.*0 tok \(5h\).*0 tok \(7d\)/);
   assert.strictEqual(typeof acpEntry.is_exhausted, "boolean");
 });
 
@@ -162,6 +166,44 @@ test("quota service preserves ACP /usage percentages in virtual connection", asy
   assert.equal(entry.quota.quotas.window_0_gemini_five_hour_limit.remainingPercentage, 73);
   assert.equal(entry.quota.quotas.window_0_gemini_five_hour_limit.usedLabel, "27% used");
   assert.equal(entry.quota.buckets.gemini.status, "ready");
+  assert.equal(entry.quota.passive, false);
+});
+
+test("quota service reports limited ACP bucket with zero remaining and reset time", async () => {
+  initDb(":memory:");
+  const { setAntigravityAcpProfiles, saveAntigravityAcpProfileQuota } = await import("../src/services/antigravityAcp/profiles.js");
+  const testId = "33334444555566667777888899990000";
+  const resetAt = Date.now() + 60_000;
+  await setAntigravityAcpProfiles([{ id: testId, name: "ACP Limited", enabled: true }]);
+  saveAntigravityAcpProfileQuota(testId, {
+    status: "limited", limitedUntil: resetAt,
+    buckets: { gemini: { status: "limited", resetAt } },
+  });
+  const entry = getAllQuotaStatus().find((item) => item.id === `acp-${testId}`);
+  assert.equal(entry.quota.quotas.gemini.remaining, 0);
+  assert.equal(entry.quota.quotas.gemini.remainingPercentage, 0);
+  assert.equal(entry.quota.quotas.gemini.usedLabel, "Limited");
+  assert.equal(entry.quota.quotas.gemini.resetAt, resetAt);
+});
+
+test("usage page renders passive ACP without meter and limited ACP with zero meter", async () => {
+  initDb(":memory:");
+  const { setAntigravityAcpProfiles, saveAntigravityAcpProfileQuota } = await import("../src/services/antigravityAcp/profiles.js");
+  const testId = "44445555666677778888999900001111";
+  await setAntigravityAcpProfiles([{ id: testId, name: "ACP Render", enabled: true }]);
+  let html = renderUsagePage();
+  const cardStart = html.indexOf('<div class="quota-card">');
+  const cardEnd = html.indexOf('<form action="/dashboard/quota/sync"', cardStart);
+  const passiveCard = html.slice(cardStart, cardEnd);
+  assert.match(html, /LOCAL TELEMETRY/);
+  assert.doesNotMatch(passiveCard, /class="vu-meter"/);
+  assert.doesNotMatch(passiveCard, /100%/);
+
+  const resetAt = Date.now() + 60_000;
+  saveAntigravityAcpProfileQuota(testId, { status: "limited", limitedUntil: resetAt, buckets: { gemini: { status: "limited", resetAt } } });
+  html = renderUsagePage();
+  assert.match(html, /class="vu-meter"/);
+  assert.match(html, /0%/);
 });
 
 test("quota service aggregates Antigravity provider tokens by model pool and time window", () => {

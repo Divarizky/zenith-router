@@ -1,6 +1,23 @@
 ## [Unreleased]
 
+## [2.3.0] - 2026-11-30
+
+Zenith Router v2.3.0 menghadirkan integrasi Antigravity ACP v1.5.18 Engine, provider Kiro AI (AWS Bedrock), 4-Tier Auto-Fallback Cascade cerdas, Token Saver (RTK & Caveman Mode), penyegaran UI Editorial Neobrutalism & 360° Radial Topology, serta manajemen Proxy Pools & Cloudflare WARP Lanes.
+
+### Rangkuman Utama
+
+- **Antigravity ACP v1.5.18 Engine**: migrasi ke binary `agy acp`, quota accounting via local SQLite windowing tanpa probe otomatis (5h & 7d di `/dashboard/usage`), multi-account rotation, dynamic thinking probe parity, dan tool calling bridge `<zenith_tool_call>`.
+- **Antigravity ACP multimodal image support**: normalisasi pesan multimodal `image_url` dan `input_image` (data URI base64) ke ACP image content blocks, validasi kapabilitas image pada session/pool, serta guard aman penolakan audio/file dan non-data URL.
+- **Resilient ACP tool-call parsing**: ekstraksi JSON seimbang mengabaikan trailing garbage, menormalisasi newline literal di string, dan memberi corrective nudge/error terstruktur untuk blok `<zenith_tool_call>` malformed atau belum tertutup.
+- **Kiro AI (AWS Bedrock) Provider**: integrasi AWS Builder-ID & Social OAuth dengan profileArn discovery, sinkronisasi model live via `ListAvailableModels` (auto-hide retired models), flat EventStream response parser (`assistantResponseEvent`, `reasoningContentEvent`, `toolUseEvent`), dan tool specs normalization.
+- **4-Tier Auto-Fallback Cascade**: cascade bertingkat cerdas (Tier 1 OAuth/ACP -> Tier 2 Coding Plans/PaaS -> Tier 3 Free Tiers/Proxy Pools -> Tier 4 BYOK) dengan failover sub-100ms saat 429/402/502.
+- **Token Saver (RTK & Caveman Mode)**: pemadatan cerdas prompt input untuk menghemat token konteks tanpa merusak instruksi inti pada format chat completions, responses, maupun gemini contents.
+- **UI Editorial Neobrutalism & 360° Radial Topology**: overhaul tema Dark Obsidian (`#0c0d10`) & Light Warm, visualisasi topologi radial 360° interaktif di `/dashboard/usage`, dan diagram alur arsitektur Style C (Specification Timeline Ledger) di `README.md`.
+- **Proxy Pools & Warp Lanes**: manajemen proxy pool HTTP/HTTPS/SOCKS5, prioritas proxy sehat, dan sinyal rotasi 429 fire-and-forget.
 - **Codex model sync & CLI v0.172.0**: detail provider OpenAI Codex kini menampilkan tombol **Sinkron Sekarang** beserta status sinkron katalog, dan ikut dalam jadwal refresh otomatis. Sinkron menarik daftar model live dari semua akun aktif (OAuth di-refresh bila perlu), menyembunyikan model bawaan yang sudah dihapus provider, dan mempertahankan katalog terakhir saat upstream gagal. Versi identitas Codex CLI diperbarui `0.159.0` → `0.172.0` karena endpoint `/backend-api/codex/models` mem-gate daftar model berdasarkan `client_version`; versi lama tidak pernah mengembalikan `gpt-6.2-sol`/`gpt-6.2-astra` sehingga tidak tampil di Zenith walau katalog Pi sudah memuatnya.
+- **Antigravity ACP session reuse & usage tracking**: session ACP terisolasi dipakai ulang antar turn (termasuk transcript anonim, dengan invalidasi saat system instruction berubah) sehingga hanya pesan baru yang dikirim; instruksi sistem klien dipisah dari metadata; usage dicatat dari `usage_update` ACP termasuk cache token sebagai input; hasil `/usage` terakhir disimpan lintas restart dan hanya dikirim lewat tombol manual (guard command `usage`).
+
+### Fitur & Integrasi Utama
 
 - **Antigravity ACP unified catalog and sticky routing**: Dashboard now exposes per-account auth channels, manual active-account selection, opt-in ToS-acknowledged auto-switch, and per-bucket quota/model refresh. Model catalogs publish one base model with thinking tiers via `reasoning_effort`; deprecated thinking suffix aliases remain accepted but are no longer listed. Quota limits return per-bucket 429 metadata and ACP synchronization is on-demand only. See `docs/antigravity-acp.md`.
 

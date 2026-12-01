@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D22.13.0-brightgreen.svg" alt="Node.js version"></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/version-2.2.0-blue.svg" alt="Version"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/version-2.3.0-blue.svg" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-purple.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/architecture-zero--telemetry-success.svg" alt="Zero Telemetry">
   <img src="https://img.shields.io/badge/storage-node%3Asqlite-orange.svg" alt="Embedded SQLite">
@@ -21,42 +21,11 @@ Zenith Router berjalan 100% lokal, tanpa akun cloud perantara, tanpa analitik at
 
 ---
 
-## 💡 Mengapa Zenith Router? (The Engineering Case)
-
-<p align="center">
-  <img src="assets/zenith-why-pain-fix.svg" alt="Zenith Router - Pain Points vs Engineering Solutions" width="100%">
-</p>
-
----
-
 ## ⚡ Architecture Flow
 
 <p align="center">
   <img src="assets/zenith-architecture-ledger.svg" alt="Zenith Router Architecture Ledger & Request Lifecycle" width="100%">
 </p>
-
-```
-[ Coding Agents / Clients ] (Pi, Cursor, Cline, Claude Code, Aider, SDKs)
-             │
-             │ OpenAI (/v1/chat/completions)
-             │ Anthropic (/v1/messages)
-             │ Responses API (/v1/responses)
-             ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│                      ZENITH ROUTER (Port 20120)                        │
-├────────────────────────────────────────────────────────────────────────┤
-│ 🛡️  Traffic Guard     : In-flight limit, antrean FIFO, & jitter proaktif │
-│ 🔀  4-Tier Cascade    : Failover cerdas <100ms multi-provider           │
-│ 🔒  DLP Guard         : Redaksi otomatis kredensial & secret rahasia   │
-│ ⚡  Token Saver       : Kompresi prompt via RTK & Caveman mode         │
-│ 🌐  Proxy Pools       : Rotasi proxy HTTP/HTTPS/SOCKS5 per akun         │
-│ 🔄  Protocol Engine   : Translasi bidirectional OpenAI ⇄ Claude ⇄ EventStream │
-└────────────────────────────────────────────────────────────────────────┘
-             │
-             ▼
-[ Upstream AI Providers ] (22 Built-in Providers + Custom BYOP)
-Claude · Codex · Copilot · Antigravity (ACP) · Kiro · GLM · Nous · OpenRouter · BYOP...
-```
 
 ---
 
@@ -69,7 +38,7 @@ Claude · Codex · Copilot · Antigravity (ACP) · Kiro · GLM · Nous · OpenRo
 - **Model Combos:** Agregasi virtual model lintas provider dalam satu alias (misalnya `combo/smart-coding`) dengan urutan prioritas fallback otomatis dan rebuild otomatis pasca sinkronisasi katalog.
 - **Proxy Pools & Cloudflare WARP Lanes:** Manajemen pool proxy HTTP, HTTPS, dan SOCKS5 langsung dari dashboard, uji latensi dan IP egress per pool, rotasi proxy per provider, penugasan bound accounts, tipe `gateway` dengan retry budget & webhook rotasi, serta readiness lane WARP.
 - **OpenCode Egress Policy:** Pilih kebijakan proxy `legacy`, `direct`, `prefer`, atau `require`; mode `require` menolak request dengan `503 proxy_required` bila proxy wajib tidak tersedia. Mode hybrid WARP/Proton bersifat opt-in, memakai registry pool eksplisit, dan menyediakan `shadow` pasif sebelum `enforce`. Lihat [panduan OpenCode hybrid egress](docs/opencode-hybrid-egress.md).
-- **Live Quota Scraper & Accounting (10+ Provider):** Memantau sisa kuota, jendela batas pemakaian (5 jam, harian, mingguan), dan waktu reset akun secara akurat tanpa membuka situs provider, termasuk akuntansi token SQLite 0-token burn ToS-safe untuk Antigravity ACP.
+- **Live Quota Scraper & Accounting (10+ Provider):** Memantau sisa kuota, jendela batas pemakaian (5 jam, harian, mingguan), dan waktu reset akun secara akurat tanpa membuka situs provider, termasuk akuntansi token SQLite lokal untuk Antigravity ACP (job otomatis tanpa probe berbayar token).
 - **Peningkatan OpenAI Codex & Responses API:** Sinkronisasi model Codex otomatis pasca login OAuth, auto-generate `prompt_cache_key`, pelaporan cached/estimated tokens, dan dukungan tangga level thinking hingga `xhigh` dan `max`.
 - **Tingkat Berpikir Fleksibel (Adaptive & XHigh):** Dukungan level thinking tangga thinking penuh pada OpenAI Codex, Claude, serta dynamic thinking probe parity pada Antigravity ACP.
 - **Data Loss Prevention (DLP):** Redaksi dan sensor otomatis kredensial, kunci API, dan token privat sebelum meninggalkan mesin Anda.
@@ -161,10 +130,6 @@ Setelah terpasang, perintah `zenith` dapat dipanggil dari terminal mana pun untu
 
 Zenith Router mengorkestrasi seluruh akun dan upstream ke dalam arsitektur cascade 4-tier berkecepatan tinggi dengan deterministik failover <100ms saat menjumpai HTTP 429 (Rate Limit), 402 (Insufficient Quota), atau 502/503 (Upstream Outage):
 
-<p align="center">
-  <img src="assets/zenith-tier-cascade.svg" alt="Zenith Router 4-Tier Auto-Fallback Cascade" width="100%">
-</p>
-
 * **Tier 1 · OAuth Subscriptions & Headless ACP (Prioritas Utama):**
   * Akun langganan resmi pro/team: Claude Pro/Team (`cc`), OpenAI ChatGPT/Codex (`cx`), Antigravity ACP (`agy`), dan Kiro AI Bedrock (`kr`).
   * Otomatisasi refresh token OAuth di latar belakang, sinkronisasi katalog model live, dan rotasi beban multi-akun tanpa interupsi sesi agent.
@@ -241,8 +206,9 @@ Yang sudah dibuktikan adalah payload: effort yang dikenal sampai ke `reasoning.e
 
 ### Provider Antigravity ACP (agy)
 * **Autentikasi Headless ACP Worker:** Menghubungkan akun Google Antigravity melalui proses background worker `agy acp` terisolasi dengan manajemen lifecycle session otomatis.
-* **Live Quota 0-Token Burn (ToS-Safe):** Menampilkan estimasi jendela batas pemakaian rolling 5 jam dan 7 hari di `/dashboard/usage` berbasis akuntansi token lokal SQLite (`usage_history`), tanpa pernah melakukan probing bakar token upstream yang boros atau berisiko melanggar ketentuan layanan (ToS).
+* **Live Quota Lokal (Tanpa Probe Otomatis):** Menampilkan estimasi jendela batas pemakaian rolling 5 jam dan 7 hari di `/dashboard/usage` berbasis akuntansi token lokal SQLite (`usage_history`). Job otomatis tidak pernah mengirim probe `/usage`; probe hanya berjalan lewat tombol manual dan hanya bila agent mengiklankan command `usage`.
 * **Tool Calling Bridge (`<zenith_tool_call>`):** Translasi otomatis tool calling dua arah antara format standar agent (OpenAI function / Claude tool_use) dan sintaks tag `<zenith_tool_call>` yang dipahami oleh ACP worker, menjaga integritas argumen JSON secara presisi.
+* **Session Reuse:** Session ACP terisolasi dipakai ulang per percakapan sehingga hanya pesan baru yang dikirim, dengan pencatatan usage (termasuk cache token) dari respons ACP.
 * **Dynamic Thinking Probe Parity:** Meneruskan tingkat pemikiran reasoning model dan level thinking (`thinking_levels`) secara proporsional sesuai kapabilitas profil ACP aktif.
 
 ### Provider Kiro AI / AWS Bedrock (kr)

@@ -1,6 +1,6 @@
 import "../../executors/codex.js";
 
-const CODEX_CLI_VERSION = "0.159.0";
+const CODEX_CLI_VERSION = "0.172.0";
 
 export default {
   id: "codex",
@@ -8,6 +8,7 @@ export default {
   alias: ["cx", "codex"],
   category: "oauth",
   format: "openai-responses",
+  catalogRefresh: true,
   transport: {
     baseUrl: "https://chatgpt.com/backend-api/codex/responses",
     format: "openai-responses",

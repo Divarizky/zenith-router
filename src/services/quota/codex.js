@@ -41,7 +41,7 @@ export async function fetchCodexQuota(connection) {
   const headers = {
     Authorization: `Bearer ${token}`,
     Accept: "application/json",
-    "User-Agent": "codex_cli_rs/0.159.0",
+    "User-Agent": "codex_cli_rs/0.172.0",
   };
 
   const res = await oauthFetch(url, { headers }, { proxyUrl: requireResolvedProxy(connection) });

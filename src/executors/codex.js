@@ -141,8 +141,8 @@ export class CodexExecutor extends BaseExecutor {
     const codexHeaders = {
       ...headers,
       originator: "codex_cli_rs",
-      "User-Agent": "codex_cli_rs/0.159.0",
-      version: "0.159.0",
+      "User-Agent": "codex_cli_rs/0.172.0",
+      version: "0.172.0",
       Accept: "text/event-stream",
       ...(accountId ? { "chatgpt-account-id": accountId } : {}),
       ...(sessionId ? { session_id: sessionId, conversation_id: sessionId } : {}),

@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- **Codex model sync & CLI v0.172.0**: detail provider OpenAI Codex kini menampilkan tombol **Sinkron Sekarang** beserta status sinkron katalog, dan ikut dalam jadwal refresh otomatis. Sinkron menarik daftar model live dari semua akun aktif (OAuth di-refresh bila perlu), menyembunyikan model bawaan yang sudah dihapus provider, dan mempertahankan katalog terakhir saat upstream gagal. Versi identitas Codex CLI diperbarui `0.159.0` → `0.172.0` karena endpoint `/backend-api/codex/models` mem-gate daftar model berdasarkan `client_version`; versi lama tidak pernah mengembalikan `gpt-6.2-sol`/`gpt-6.2-astra` sehingga tidak tampil di Zenith walau katalog Pi sudah memuatnya.
+
 - **Antigravity ACP unified catalog and sticky routing**: Dashboard now exposes per-account auth channels, manual active-account selection, opt-in ToS-acknowledged auto-switch, and per-bucket quota/model refresh. Model catalogs publish one base model with thinking tiers via `reasoning_effort`; deprecated thinking suffix aliases remain accepted but are no longer listed. Quota limits return per-bucket 429 metadata and ACP synchronization is on-demand only. See `docs/antigravity-acp.md`.
 
 Sinkronisasi katalog kini juga mencakup provider yang tidak punya daftar model gratis. Model bawaan yang sudah tidak ada di katalog provider berhenti ditawarkan, dan model yang muncul kembali otomatis dirutekan lagi.

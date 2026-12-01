@@ -3,6 +3,7 @@ import { getAllProviders, getProvider } from "../providers/index.js";
 import { fetchProviderModels } from "./modelImport.js";
 import { fetchFreebuffCatalog } from "./freebuffCatalog.js";
 import { refreshOpencodeCatalog } from "./opencodeCatalog.js";
+import { syncCodexCatalog } from "./codexModelSync.js";
 import { getSetting, setSetting } from "./settings.js";
 import { replaceRetiredModels, getModelSyncState } from "./modelOverrides.js";
 import { syncManagedCombos } from "./managedCombos.js";
@@ -63,7 +64,7 @@ export async function refreshProviderCatalog(providerId) {
   const provider = getProvider(providerId);
   if (!provider?.catalogRefresh) return { code: "unsupported", retired: 0 };
 
-  const fetched = await fetchProviderModels(provider);
+  const fetched = provider.id === "codex" ? await syncCodexCatalog() : await fetchProviderModels(provider);
   if (!fetched.ok) {
     const suffix = fetched.status ? ` (HTTP ${fetched.status})` : "";
     recordState(provider.id, { ok: false, error: `${ERROR_TEXT[fetched.code] || fetched.code}${suffix}` });
@@ -82,9 +83,9 @@ export async function refreshProviderCatalog(providerId) {
   const { retired } = retireMissingBuiltins(provider, fetched.liveIds);
   // The sync state doubles as the "when did the catalog last answer" stamp for
   // providers with no free list, so the dashboard can show it.
-  const previousCount = getModelSyncState(provider.id)?.count || 0;
-  recordState(provider.id, { ok: true, count: previousCount });
-  return { code: "refreshed", retired, count: previousCount };
+  const count = provider.id === "codex" ? fetched.models.length : getModelSyncState(provider.id)?.count || 0;
+  recordState(provider.id, { ok: true, count });
+  return { code: "refreshed", retired, count };
 }
 
 /**

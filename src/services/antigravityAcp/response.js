@@ -183,20 +183,59 @@ export function parseZenithToolCalls(rawText) {
   };
 }
 
+const ZENITH_TOOL_RESULT_OPEN_RE = /<zenith_tool_result(?:\s+[^>]*)?>/i;
+const ZENITH_TOOL_RESULT_CANDIDATE_RE = /<zenith_tool_result/i;
+const ZENITH_TOOL_RESULT_CLOSE_RE = /<\/zenith_tool_(?:result|call)\s*>/i;
+const TOOL_RESULT_PREFIX_RE = /(?:^|\n)[ \t]*tool_result:[ \t]*\r?\n?[ \t]*$/i;
+const TOOL_RESULT_LABEL_TAIL_RE = /tool_result:[ \t]*\r?\n?[ \t]*$/i;
+
+/** Remove model-echoed tool results from complete or partial response text. */
+export function stripLeakedToolResults(value) {
+  if (typeof value !== "string" || !value) return value || "";
+  const withLabel = /(?:^|\n)[ \t]*tool_result:[ \t]*\r?\n?[ \t]*<zenith_tool_result(?:\s+[^>]*)?>[\s\S]*?(?:<\/zenith_tool_result\s*>|<\/zenith_tool_call\s*>|$)/gi;
+  const withoutLabel = /<zenith_tool_result(?:\s+[^>]*)?>[\s\S]*?(?:<\/zenith_tool_result\s*>|<\/zenith_tool_call\s*>|$)/gi;
+  return value.replace(withLabel, "").replace(withoutLabel, "");
+}
+
 /**
- * Streaming parser that holds partial `<zenith_tool_call>` prefixes across chunks
- * so raw XML sentinel tags never leak into `delta.content`.
+ * Streaming parser for native tool calls and model-echoed tool results. It holds
+ * every incomplete sentinel (including opening attributes and closing tags) so
+ * chunk boundaries can never leak protocol markup to the caller.
  */
-export function createToolCallStreamParser({ onText, onToolCall, onMalformed, onBufferOverflow, maxBufferedBytes = 1_048_576 } = {}) {
+export function createToolCallStreamParser({ onText, onToolCall, onMalformed, onBufferOverflow, maxBufferedBytes = 1_048_576, parseToolCalls = true } = {}) {
   let buf = "";
   let inTag = false;
+  let inLeakedResult = false;
+  const callOpenRe = /<zenith_tool_call\s*>/i;
+  const callCloseRe = /<\/zenith_tool_call\s*>/i;
+  const maxCloseLength = Math.max("</zenith_tool_result>".length, "</zenith_tool_call>".length);
 
-  const holdPrefixLength = (value) => {
-    const maxLen = Math.min(value.length, ZENITH_TOOL_CALL_OPEN.length - 1);
+  const suffixPrefixLength = (value, prefix) => {
+    const maxLen = Math.min(value.length, prefix.length - 1);
     for (let len = maxLen; len >= 1; len--) {
-      if (ZENITH_TOOL_CALL_OPEN.startsWith(value.slice(-len))) return len;
+      if (prefix.slice(0, len).toLowerCase() === value.slice(-len).toLowerCase()) return len;
     }
     return 0;
+  };
+  const holdPartialPrefix = (value) => Math.max(
+    suffixPrefixLength(value, ZENITH_TOOL_CALL_OPEN),
+    suffixPrefixLength(value, "<zenith_tool_result"),
+    suffixPrefixLength(value, "tool_result:"),
+  );
+  const resultPrefixStart = (value, candidateIdx) => {
+    const before = value.slice(0, candidateIdx);
+    const match = before.match(TOOL_RESULT_PREFIX_RE);
+    return match ? match.index : candidateIdx;
+  };
+  const overflow = () => {
+    if (maxBufferedBytes && Buffer.byteLength(buf, "utf8") > maxBufferedBytes) {
+      buf = "";
+      inTag = false;
+      inLeakedResult = false;
+      onBufferOverflow?.();
+      return true;
+    }
+    return false;
   };
 
   return {
@@ -204,49 +243,97 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
       if (typeof chunk !== "string" || !chunk) return;
       buf += chunk;
       while (buf.length > 0) {
-        if (!inTag) {
-          const openIdx = buf.indexOf(ZENITH_TOOL_CALL_OPEN);
-          if (openIdx !== -1) {
-            if (openIdx > 0) onText?.(buf.slice(0, openIdx));
-            buf = buf.slice(openIdx + ZENITH_TOOL_CALL_OPEN.length);
-            inTag = true;
+        if (inLeakedResult) {
+          const close = buf.match(ZENITH_TOOL_RESULT_CLOSE_RE);
+          if (close) {
+            buf = buf.slice(close.index + close[0].length);
+            inLeakedResult = false;
             continue;
           }
-          const holdLen = holdPrefixLength(buf);
-          const safeLen = buf.length - holdLen;
-          if (safeLen > 0) {
-            onText?.(buf.slice(0, safeLen));
-            buf = buf.slice(safeLen);
-          }
+          if (overflow()) break;
+          // Retain only a closing-tag-sized tail; everything before it is leaked.
+          if (buf.length > maxCloseLength) buf = buf.slice(-maxCloseLength);
           break;
         }
-        const closeIdx = buf.indexOf(ZENITH_TOOL_CALL_CLOSE);
-        if (closeIdx !== -1) {
-          const inner = buf.slice(0, closeIdx);
-          buf = buf.slice(closeIdx + ZENITH_TOOL_CALL_CLOSE.length);
-          inTag = false;
-          const toolCall = parseToolCallPayload(inner);
-          if (toolCall) onToolCall?.(toolCall);
-          else onMalformed?.();
+        if (inTag) {
+          const close = buf.match(callCloseRe);
+          if (close) {
+            const inner = buf.slice(0, close.index);
+            buf = buf.slice(close.index + close[0].length);
+            inTag = false;
+            const toolCall = parseToolCallPayload(inner);
+            if (toolCall) onToolCall?.(toolCall);
+            else onMalformed?.();
+            continue;
+          }
+          if (overflow()) break;
+          break;
+        }
+
+        const callMatch = parseToolCalls ? buf.match(callOpenRe) : null;
+        const resultCandidate = buf.search(ZENITH_TOOL_RESULT_CANDIDATE_RE);
+        const resultMatch = buf.match(ZENITH_TOOL_RESULT_OPEN_RE);
+        const callIdx = callMatch ? callMatch.index : -1;
+        const resultIdx = resultCandidate >= 0 ? resultCandidate : -1;
+
+        // A result candidate that precedes a call must be held until its `>` arrives.
+        if (resultIdx >= 0 && (callIdx < 0 || resultIdx < callIdx) && !resultMatch) {
+          const holdFrom = resultPrefixStart(buf, resultIdx);
+          if (holdFrom > 0) onText?.(buf.slice(0, holdFrom));
+          buf = buf.slice(holdFrom);
+          if (overflow()) break;
+          break;
+        }
+        if (resultMatch && (callIdx < 0 || resultMatch.index < callIdx)) {
+          const prefixStart = resultPrefixStart(buf, resultMatch.index);
+          if (prefixStart > 0) onText?.(buf.slice(0, prefixStart));
+          buf = buf.slice(resultMatch.index + resultMatch[0].length);
+          inLeakedResult = true;
           continue;
         }
-        if (maxBufferedBytes && Buffer.byteLength(buf, "utf8") > maxBufferedBytes) {
-          buf = "";
-          inTag = false;
-          onBufferOverflow?.();
+        if (callMatch) {
+          if (callIdx > 0) onText?.(buf.slice(0, callIdx));
+          buf = buf.slice(callIdx + callMatch[0].length);
+          inTag = true;
+          continue;
         }
+
+        const prefixHold = holdPartialPrefix(buf);
+        const labelMatch = buf.match(TOOL_RESULT_LABEL_TAIL_RE);
+        let labelHoldFrom = labelMatch ? labelMatch.index : buf.length - prefixHold;
+        const labelCandidate = buf.search(/(?:^|\n)[ \t]*tool_result:[ \t]*\r?\n?[ \t]*<[^>]*$/i);
+        if (labelCandidate >= 0) {
+          const marker = buf.indexOf("<", labelCandidate);
+          if (marker >= 0 && suffixPrefixLength(buf.slice(marker), "<zenith_tool_result") > 0) labelHoldFrom = labelCandidate;
+        }
+        const holdFrom = Math.max(0, Math.min(labelHoldFrom, buf.length - prefixHold));
+        const safeLen = holdFrom;
+        if (safeLen > 0) {
+          onText?.(buf.slice(0, safeLen));
+          buf = buf.slice(safeLen);
+        }
+        if (overflow()) break;
         break;
       }
     },
     flush() {
-      if (!buf) {
-        if (inTag) onMalformed?.();
-        inTag = false;
-        return;
+      if (inLeakedResult) {
+        buf = "";
+        inLeakedResult = false;
+      } else if (inTag) {
+        onMalformed?.();
+        buf = "";
+      } else if (buf) {
+        const candidate = buf.search(ZENITH_TOOL_RESULT_CANDIDATE_RE);
+        if (candidate >= 0) {
+          const prefixStart = resultPrefixStart(buf, candidate);
+          if (prefixStart > 0) onText?.(buf.slice(0, prefixStart));
+        } else {
+          const safe = stripLeakedToolResults(buf);
+          if (safe) onText?.(safe);
+        }
+        buf = "";
       }
-      if (inTag) onMalformed?.();
-      else onText?.(buf);
-      buf = "";
       inTag = false;
     },
   };

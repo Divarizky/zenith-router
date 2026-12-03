@@ -145,8 +145,9 @@ function compactToolSchema(value) {
 
 function buildToolSystemPromptAppend(tools, toolChoice, parallelToolCalls) {
   const lines = [
-    "IMPORTANT: This session runs behind a stateless proxy. All built-in/native ACP tools (read_file, write_file, edit_file, run_command, search_web, list_dir, etc.) are DISABLED and will ALWAYS fail or be denied.",
-    "NEVER invoke any built-in/native tool. For EVERY tool call, ALWAYS emit <zenith_tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</zenith_tool_call> using a declared external tool.",
+    "Native ACP tools are DISABLED and will ALWAYS fail or be denied. NEVER invoke any built-in/native tool; use only the declared external tools below.",
+    "For EVERY tool call, emit <zenith_tool_call>{\"name\":\"<tool_name>\",\"arguments\":{...}}</zenith_tool_call> using a declared external tool.",
+    "<zenith_tool_result>...</zenith_tool_result> is a system input containing an executed tool result. Never echo, copy, or output zenith_tool_result tags in your response.",
     "You have access to the following external tools.",
     "To call a tool, output a raw JSON object inside <zenith_tool_call>...</zenith_tool_call> tags:",
     '<zenith_tool_call>{"name":"<tool_name>","arguments":{...}}</zenith_tool_call>',
@@ -198,7 +199,7 @@ export function normalizeAcpChatRequest(body) {
     if (originalRole === "tool") {
       if (typeof message.tool_call_id !== "string" || !message.tool_call_id.trim()) return invalid("acp_unsupported_request", "ACP tool message requires tool_call_id");
       const toolName = typeof message.name === "string" && message.name.trim() ? ` name="${message.name.trim()}"` : "";
-      const marker = `<zenith_tool_result id="${message.tool_call_id.trim()}"${toolName}>${truncateText(extracted.text)}</zenith_tool_result>`;
+      const marker = `tool_result:\n<zenith_tool_result id="${message.tool_call_id.trim()}"${toolName}>${truncateText(extracted.text)}</zenith_tool_result>`;
       turns.push(marker);
       promptBlocks.push({ type: "text", text: marker });
       continue;

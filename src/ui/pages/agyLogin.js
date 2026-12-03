@@ -20,7 +20,7 @@ import { escapeHtml } from "../html.js";
 import { t } from "../i18n/index.js";
 
 const BACK = "/dashboard/providers/antigravity";
-const STATUS_KEYS = { ready: "status_ready", needs_login: "status_needs_login", limited: "status_limited", unavailable: "status_unavailable" };
+const STATUS_KEYS = { ready: "status_ready", needs_login: "status_needs_login", limited: "status_limited", suspended: "status_suspended", unavailable: "status_unavailable" };
 
 function statusFor(code) {
   if (code === "login_busy") return 409;
@@ -210,12 +210,13 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
   const rows = accounts.map((account) => {
     const status = STATUS_KEYS[account.status] ? account.status : "unavailable";
     const statusLabel = tr(STATUS_KEYS[status]);
-    const statusBadgeClass = status === "ready" ? "pill-success" : status === "limited" ? "pill-danger" : "pill-muted";
+    const statusBadgeClass = status === "ready" ? "pill-success" : status === "limited" || status === "suspended" ? "pill-danger" : "pill-muted";
 
     const emailDisplay = escapeHtml(account.email || account.name);
     const metaParts = [
       account.quota?.planType || "Antigravity ACP",
       `${account.modelCount || 0} models`,
+      status === "suspended" ? tr("suspended_appeal") : null,
       account.catalogSyncedAt ? new Date(account.catalogSyncedAt).toISOString().slice(0, 19).replace("T", " ") + " UTC" : "PENDING",
     ];
 

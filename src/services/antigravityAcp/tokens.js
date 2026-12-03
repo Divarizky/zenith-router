@@ -18,6 +18,10 @@ export async function readAccountToken(accountId) {
       catch { continue; }
     }
     const str = (obj, name) => typeof field(obj, name) === "string" ? field(obj, name).trim() : "";
+    const localEmail = [
+      str(data, "id_token_email"), str(token, "id_token_email"),
+      str(data, "email"), str(token, "email"), str(data, "account_email"), str(token, "account_email"),
+    ].find((value) => value && value.includes("@")) || null;
     const values = [
       [k("access", "Token"), str(token, k("access", "_token")) || null],
       [k("refresh", "Token"), str(token, k("refresh", "_token")) || null],
@@ -26,7 +30,7 @@ export async function readAccountToken(accountId) {
       ["tokenUri", tokenUri],
       [k("client", "Id"), str(token, k("client", "_id")) || str(data, k("client", "_id")) || null],
       [k("client", "Secret"), str(token, k("client", "_secret")) || str(data, k("client", "_secret")) || null],
-      ["email", str(data, "id_token_email") || str(token, "id_token_email") || null],
+      ["email", localEmail],
       ["authMethod", field(data, "auth_method") ?? null],
       ["source", file === paths.agyCliTokenFile ? "agyCli" : file === paths.agyTokenFile ? "oauth_creds" : "legacy"],
     ];

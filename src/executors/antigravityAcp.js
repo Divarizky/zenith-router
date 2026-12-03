@@ -12,7 +12,7 @@ import {
 } from "../services/antigravityAcp/catalog.js";
 import { normalizeEffort } from "../services/antigravityAcp/thinking.js";
 import { openAcpSession, selectModel } from "../services/antigravityAcp/session.js";
-import { mapStopReason, createTurnCollector, parseZenithToolCalls, createToolCallStreamParser, mapAcpUsage } from "../services/antigravityAcp/response.js";
+import { mapStopReason, createTurnCollector, parseZenithToolCalls, createToolCallStreamParser, stripLeakedToolResults, mapAcpUsage } from "../services/antigravityAcp/response.js";
 import { bucketForModel } from "../services/antigravityAcp/buckets.js";
 import { maybeAutoSwitchOnLimit, getActiveAntigravityAcpAccountId } from "../services/antigravityAcp/policy.js";
 import { getAntigravityAcpBucketLimits, acquireAntigravityAcpAccountSlot } from "../services/antigravityAcp/profiles.js";
@@ -20,9 +20,9 @@ import { registerExecutor } from "./base.js";
 import {
   snapshotAntigravityAcpActiveCandidate,
   isAntigravityAcpBindingCurrent,
-  setAntigravityAcpProfileStatus,
   acquireAntigravityAcpAccountUse,
   markAntigravityAcpAccountLimited,
+  setAntigravityAcpProfileStatus,
 } from "../services/antigravityAcp/profiles.js";
 import { getProvider } from "../providers/index.js";
 import { enterProviderSlot, resolveProviderConcurrency } from "../services/trafficGuard.js";
@@ -38,6 +38,10 @@ import {
 } from "../services/antigravityAcp/pool.js";
 
 const MAX_STREAM_TEXT_BYTES = 1_048_576;
+const SUSPENSION_ERROR = /suspend(?:ed|sion)?|account\s+disabled|terms?\s+of\s+service\s+violation|appeal/i;
+function isSuspensionError(error) {
+  return SUSPENSION_ERROR.test(String(error?.message || error || ""));
+}
 const warnedSuffixAliases = new Set();
 let transportFactory = null;
 const createTrustedClient = (workerId, options) => createAntigravityAcpClient(workerId, createAntigravityAcpTransport, options);
@@ -187,8 +191,8 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
     return true;
   };
 
-  const toolParser = hasTools
-    ? createToolCallStreamParser({
+  const toolParser = createToolCallStreamParser({
+        parseToolCalls: hasTools,
         maxBufferedBytes: MAX_STREAM_TEXT_BYTES,
         onText(text) {
           if (text) emitDeltaWithLimit({ content: text }, Buffer.byteLength(text, "utf8"));
@@ -214,8 +218,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           emitDeltaWithLimit(delta, bytes);
         },
         onBufferOverflow: triggerOutputLimit,
-      })
-    : null;
+      });
 
   const emitChunkText = (chunkText) => {
     if (!chunkText || overflowed || settled || consumerCancelled) return;
@@ -556,6 +559,11 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
       keepClient = true;
       break;
     } catch (error) {
+      if (isSuspensionError(error)) {
+        setStatus("suspended");
+        releaseSlot?.();
+        return openAiError("Antigravity account access is suspended; use Google's official appeal path", "authentication_error", "antigravity_account_suspended", 403);
+      }
       if (signal?.aborted) return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
       const preDispatchAuthRequired = stage !== "prompt" && error?.code === -32000;
       const localUnavailable = stage === "preflight" && error?.code === "ACP_LOCAL_UNAVAILABLE";
@@ -662,7 +670,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
     if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
     let stopReason = result?.stopReason;
     let text = collector.text();
-    let parsed = hasTools ? parseZenithToolCalls(text) : { text, toolCalls: [] };
+    let parsed = hasTools ? parseZenithToolCalls(text) : { text: stripLeakedToolResults(text), toolCalls: [] };
     if (parseAntigravityQuotaMessage(text)) {
       const quota = parseAntigravityQuotaMessage(text);
       markAntigravityAcpAccountLimited(ready.accountId, quota.resetAt, ready.bucket);
@@ -685,7 +693,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
       return openAiError("ACP worker returned an invalid turn result", "upstream_error", "acp_protocol_error", 502);
     }
     text = collector.text();
-    parsed = hasTools ? parseZenithToolCalls(text) : { text, toolCalls: [] };
+    parsed = hasTools ? parseZenithToolCalls(text) : { text: stripLeakedToolResults(text), toolCalls: [] };
     const quota = parseAntigravityQuotaMessage(text);
     if (quota) {
       // The prompt was already dispatched: report the limit, never replay on another account.

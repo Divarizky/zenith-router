@@ -2,11 +2,17 @@ import { getSetting, setSetting } from "../settings.js";
 import { getAccounts, isValidAccountId } from "./accounts.js";
 import { accountHasLoginFile, isDerivedWorkerMode } from "./workers.js";
 import { isAntigravityAcpBucketLimited } from "./profiles.js";
+import { isLoopbackAddress } from "../../security.js";
 
 const ACTIVE = "antigravity_acp_active_account";
 const AUTO = "antigravity_acp_auto_switch";
 const ACK = "antigravity_acp_auto_switch_ack";
 const LAST = "antigravity_acp_last_switch";
+const ALLOW_REMOTE = "antigravity.allow_remote";
+
+export function isAntigravityAcpRemoteAllowed(remoteAddress) {
+  return getSetting(ALLOW_REMOTE, "0") === "1" || !remoteAddress || isLoopbackAddress(remoteAddress);
+}
 let lastSwitch = null;
 let switchWindows = new Map();
 let clock = () => Date.now();

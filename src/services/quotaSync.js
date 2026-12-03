@@ -58,6 +58,8 @@ export async function syncAllQuotas({ minAgeMs = 0, quiet = false, includeAcp = 
       const acpProfiles = includeAcp === "active" ? activeProfiles : includeAcp === "all" ? allProfiles : [];
       for (const acp of acpProfiles) {
         try {
+          const lastChecked = Number(acp.quota?.checkedAt) || 0;
+          if (minAgeMs > 0 && now - lastChecked < minAgeMs) continue;
           if (!acp.email || /^Akun\s+\d+$/i.test(acp.name)) {
             syncAntigravityAcpAccountEmail(acp.id).catch(() => {});
           }
@@ -90,7 +92,12 @@ export async function syncAllQuotas({ minAgeMs = 0, quiet = false, includeAcp = 
  * interval is 0.
  */
 export async function runQuotaSyncTick({ intervalMs = getQuotaSyncIntervalMs() } = {}) {
-  return syncAllQuotas({ minAgeMs: Math.floor(intervalMs / 2), quiet: true, includeAcp: "none" });
+  return syncAllQuotas({
+    minAgeMs: Math.floor(intervalMs / 2),
+    quiet: true,
+    includeAcp: "active",
+    allowUsageCommand: true,
+  });
 }
 
 /**

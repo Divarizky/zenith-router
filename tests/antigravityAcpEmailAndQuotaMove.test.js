@@ -83,6 +83,7 @@ test("2. Google OAuth email resolution exchanges refresh_token for userinfo emai
         refresh_token: "fake-refresh-token",
         token_uri: "https://oauth2.googleapis.com/token",
         scopes: ["https://www.googleapis.com/auth/userinfo.email"],
+        id_token_email: "boss@example.com",
       })
     );
 
@@ -137,6 +138,7 @@ test("2. Google OAuth email resolution exchanges refresh_token for userinfo emai
         token_type: "Bearer",
         refresh_token: "fake-refresh-token",
         expiry: "2099-01-01T00:00:00Z",
+        id_token_email: "boss@example.com",
       })
     );
     const directEmail = await fetchAntigravityAcpGoogleEmail("11112222333344445555666677778888", { fetchFn: mockFetch });
@@ -192,6 +194,7 @@ test("2. Google OAuth email resolution exchanges refresh_token for userinfo emai
           expiry: "2099-01-01T00:00:00Z",
         },
         auth_method: "oauth-personal",
+        id_token_email: "fallback-nested@example.com",
       })
     );
 

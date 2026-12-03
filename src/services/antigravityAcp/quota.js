@@ -5,6 +5,14 @@ import { getAntigravityAcpBucketLimits, markAntigravityAcpAccountLimited, releas
 import { parseGroupModelsNote, normalizeGroupKey, bucketForModel } from "./buckets.js";
 import { recordAntigravityAcpAccountCatalog, probeSessionPerModelThinking } from "./catalog.js";
 import { openAcpSession } from "./session.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { findAgyBinary, getAntigravityAcpWorker, workerRuntimeEnv } from "./workers.js";
+
+const execFileAsync = promisify(execFile);
+const MINIMAL_ENV = Object.freeze(process.platform === "win32"
+  ? { PATH: `${process.env.SystemRoot || "C:\\Windows"}\\System32;${process.env.SystemRoot || "C:\\Windows"}`, SYSTEMROOT: process.env.SystemRoot || "C:\\Windows" }
+  : { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" });
 
 // Port of Troupe's antigravity_quota_message: the agent reports an exhausted quota as plain text.
 const QUOTA_TITLE = "Usage Limit Reached";
@@ -55,9 +63,36 @@ export function parseResetTimestamp(text) {
       if (Number.isFinite(ms)) return new Date(ms).toISOString();
     }
   }
+  // Agy's standalone CLI reports local wall-clock timestamps, including named
+  // Antigravity time zones and numeric offsets. Convert them explicitly rather
+  // than relying on the host's locale/time-zone database.
+  const local = t.match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(WIB|WITA|WIT|UTC|GMT|[+-]\d{2}:?\d{2})$/i);
+  if (local) {
+    const year = Number(local[1]);
+    const month = Number(local[2]);
+    const day = Number(local[3]);
+    const hour = Number(local[4]);
+    const minute = Number(local[5]);
+    const second = Number(local[6] || 0);
+    if (year === 1970 && month === 1 && day === 1) return null;
+    let offsetMinutes = 0;
+    const zone = local[7].toUpperCase();
+    if (zone === "WIB") offsetMinutes = 7 * 60;
+    else if (zone === "WITA") offsetMinutes = 8 * 60;
+    else if (zone === "WIT") offsetMinutes = 9 * 60;
+    else if (zone !== "UTC" && zone !== "GMT") {
+      const sign = zone[0] === "-" ? -1 : 1;
+      const digits = zone.slice(1).replace(":", "");
+      offsetMinutes = sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2)));
+    }
+    const ms = Date.UTC(year, month - 1, day, hour, minute, second) - offsetMinutes * 60_000;
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
   const parsed = Date.parse(t);
   if (!Number.isNaN(parsed)) {
-    return new Date(parsed).toISOString();
+    const date = new Date(parsed);
+    if (date.getUTCFullYear() === 1970 && date.getUTCMonth() === 0 && date.getUTCDate() === 1) return null;
+    return date.toISOString();
   }
   return null;
 }
@@ -72,6 +107,29 @@ export function parseResetTimestamp(text) {
  */
 export function parseAntigravityAcpUsageReply(text) {
   if (typeof text !== "string") return { windows: [], groupModels: {}, notes: null };
+
+  // Standalone `agy -p /usage` emits a compact table rather than ACP markdown.
+  // Keep this deliberately line-oriented: group names contain spaces, while the
+  // bucket and percentage columns have stable markers.
+  const tableWindows = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = line.trim().match(/^(.+?)\s+(Weekly Limit|Five Hour Limit)\s+Remaining\s+(\d+(?:\.\d+)?)%\s+(.+)$/i);
+    if (!match) continue;
+    const group = match[1].trim();
+    const rawBucket = match[2].toLowerCase().startsWith("weekly") ? "weekly" : "5h";
+    const remainingPercent = Number(match[3]);
+    if (!Number.isFinite(remainingPercent)) continue;
+    tableWindows.push({
+      label: `${group} · ${rawBucket === "weekly" ? "Weekly" : "5h"}`,
+      group,
+      groupKey: normalizeGroupKey(group),
+      bucket: rawBucket,
+      remainingPercent,
+      usedPercent: Math.max(0, 100 - remainingPercent),
+      resetsAt: parseResetTimestamp(match[4].trim()),
+    });
+  }
+  if (tableWindows.length > 0) return { windows: tableWindows, groupModels: {}, notes: null };
 
   const headingIdx = text.search(/^###\s+Quota Limits/m);
   if (headingIdx === -1) {
@@ -193,6 +251,23 @@ function defaultCreateClient(workerId, options) {
   return createAntigravityAcpClient(workerId, createAntigravityAcpTransport, options);
 }
 
+async function defaultRunCliUsage(accountId, { signal, timeoutMs }) {
+  const binary = await findAgyBinary();
+  if (!binary) return "";
+  const worker = await getAntigravityAcpWorker(workerIdForAccount(accountId));
+  if (!worker) return "";
+  const result = await execFileAsync(binary, ["-p", "/usage"], {
+    cwd: worker.workspace,
+    env: { ...MINIMAL_ENV, ...workerRuntimeEnv(worker) },
+    encoding: "utf8",
+    timeout: timeoutMs,
+    signal,
+    windowsHide: true,
+    maxBuffer: 1024 * 1024,
+  });
+  return typeof result?.stdout === "string" ? result.stdout : "";
+}
+
 function isQuotaLimitError(err) {
   if (!err) return false;
   const code = err.code ?? err.rpcCode;
@@ -223,6 +298,7 @@ export async function inspectAntigravityAcpAccountQuota(
     ttlMs = DEFAULT_QUOTA_TTL_MS,
     force = false,
     allowUsageCommand = false,
+    runCliUsage = defaultRunCliUsage,
   } = {},
 ) {
   if (!force) {
@@ -338,8 +414,23 @@ export async function inspectAntigravityAcpAccountQuota(
         if (directText) usageText += (usageText ? "\n" : "") + directText;
       }
 
+      // Some ACP servers do not advertise `/usage`, although the official
+      // standalone CLI supports it. Use the isolated account worker as a
+      // fallback, and allow tests/callers to inject the runner.
+      if (allowUsageCommand && typeof runCliUsage === "function") {
+        const parsedUsage = parseAntigravityAcpUsageReply(usageText);
+        if (parsedUsage.windows.length === 0) {
+          try {
+            const cliText = await runCliUsage(accountId, { signal: controller.signal, timeoutMs });
+            if (cliText) usageText += (usageText ? "\n" : "") + cliText;
+          } catch (err) {
+            if (timedOut || controller.signal.aborted) throw err;
+          }
+        }
+      }
+
       // Parse usage output if present
-      if (usageText && usageText.includes("### Quota Limits")) {
+      if (usageText) {
         const { windows, groupModels } = parseAntigravityAcpUsageReply(usageText);
         if (windows.length > 0) {
           // Re-record catalog with groupMap to refine model bucket classification

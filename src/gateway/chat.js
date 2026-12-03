@@ -4,6 +4,8 @@ import { estimateTokens, normalizeUsage } from "../services/usage.js";
 import { upstreamResponseToOpenAI } from "../services/upstreamResponse.js";
 import { executeAntigravityAcp } from "../executors/antigravityAcp.js";
 import { clientSession } from "./session.js";
+import { getSetting } from "../services/settings.js";
+import { isLoopbackAddress } from "../security.js";
 
 const upstreamBaseUrl = (provider) =>
   provider.transport?.baseUrl || "https://api.openai.com/v1/chat/completions";
@@ -19,6 +21,10 @@ export async function handleChat(c) {
     beforeRoute: (body, c) => {
       const model = String(body.model || "");
       if (!/^(?:antigravity|agy|antigravity-acp|agy-acp)\//i.test(model)) return null;
+      const remote = c.env?.incoming?.socket?.remoteAddress;
+      if (getSetting("antigravity.allow_remote", "0") !== "1" && remote && !isLoopbackAddress(remote)) {
+        return c.json({ error: { message: "Antigravity ACP is restricted to localhost by the single-user policy", type: "permission_error", code: "antigravity_local_only" } }, 403);
+      }
       const session = clientSession({ header: (n) => c.req.header(n), body, apiKeyId: c.get("apiKeyId") });
       return executeAntigravityAcp({ body, signal: c.req.raw.signal, clientSession: session });
     },

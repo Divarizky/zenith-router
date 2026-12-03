@@ -198,6 +198,52 @@ All limits are reset automatically.
   });
 });
 
+test("f2. parseAntigravityAcpUsageReply parses standalone agy table and WIB/epoch reset values", () => {
+  const { windows } = parseAntigravityAcpUsageReply(`Quota:
+Gemini Models          Weekly Limit Remaining     94%   2026-12-08 14:59 WIB
+Gemini Models          Five Hour Limit Remaining  94%   2026-12-03 15:05 WIB
+Claude and GPT models  Weekly Limit Remaining     18%   2026-12-07 12:02 WIB
+Claude and GPT models  Five Hour Limit Remaining  100%  1970-01-01 07:00 WIB`);
+  assert.equal(windows.length, 4);
+  assert.deepEqual(windows.map(({ group, groupKey, bucket, remainingPercent, usedPercent }) => ({ group, groupKey, bucket, remainingPercent, usedPercent })), [
+    { group: "Gemini Models", groupKey: "gemini", bucket: "weekly", remainingPercent: 94, usedPercent: 6 },
+    { group: "Gemini Models", groupKey: "gemini", bucket: "5h", remainingPercent: 94, usedPercent: 6 },
+    { group: "Claude and GPT models", groupKey: "claude_gpt", bucket: "weekly", remainingPercent: 18, usedPercent: 82 },
+    { group: "Claude and GPT models", groupKey: "claude_gpt", bucket: "5h", remainingPercent: 100, usedPercent: 0 },
+  ]);
+  assert.equal(windows[0].resetsAt, "2026-12-08T07:59:00.000Z");
+  assert.equal(windows[3].resetsAt, null);
+  assert.equal(parseResetTimestamp("1970-01-01 07:00 WIB"), null);
+});
+
+test("f3. standalone agy usage fallback runs when ACP does not advertise usage", async () => {
+  let updateListener = null;
+  let fallbackArgs = null;
+  const createClient = async () => ({
+    onUpdate: (listener) => { updateListener = listener; },
+    initialize: async () => ({ protocolVersion: 1 }),
+    newSession: async () => {
+      updateListener?.({ type: "available_commands_update", availableCommands: ["help"] });
+      return { sessionId: "s-fallback" };
+    },
+    close: async () => {},
+  });
+  const result = await inspectAntigravityAcpAccountQuota("acc-fallback", {
+    createClient,
+    allowUsageCommand: true,
+    force: true,
+    runCliUsage: async (accountId, options) => {
+      fallbackArgs = { accountId, options };
+      return "Quota:\nGemini Models Weekly Limit Remaining 77% 2026-12-08 14:59 WIB";
+    },
+  });
+  assert.equal(fallbackArgs.accountId, "acc-fallback");
+  assert.equal(fallbackArgs.options.signal.aborted, false);
+  assert.equal(result.windows.length, 1);
+  assert.equal(result.windows[0].remainingPercent, 77);
+  assert.equal(result.quotas.window_0_gemini_models_weekly.remaining, 77);
+});
+
 test("g. inspectAntigravityAcpAccountQuota reads tier without sending token-burning prompt", async () => {
   let promptCalls = [];
   let updateListener = null;

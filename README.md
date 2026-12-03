@@ -210,6 +210,7 @@ Yang sudah dibuktikan adalah payload: effort yang dikenal sampai ke `reasoning.e
 * **Tool Calling Bridge (`<zenith_tool_call>`):** Translasi otomatis tool calling dua arah antara format standar agent (OpenAI function / Claude tool_use) dan sintaks tag `<zenith_tool_call>` yang dipahami oleh ACP worker, menjaga integritas argumen JSON secara presisi.
 * **Session Reuse:** Session ACP terisolasi dipakai ulang per percakapan sehingga hanya pesan baru yang dikirim, dengan pencatatan usage (termasuk cache token) dari respons ACP.
 * **Dynamic Thinking Probe Parity:** Meneruskan tingkat pemikiran reasoning model dan level thinking (`thinking_levels`) secara proporsional sesuai kapabilitas profil ACP aktif.
+* **Batas kebijakan Antigravity:** OpenAI bridge dan external agent loop berisiko melanggar Additional ToS Google Klausul (b) (raw model proxy). Sharing atau pooling lintas pengguna serta akses non-localhost dilarang (Klausul c); route `agy/` hanya loopback secara default. Pelanggaran menangguhkan akses Antigravity saja dan menyediakan jalur banding resmi; akun Google utama seperti Gmail dan Drive tidak terdampak.
 
 ### Provider Kiro AI / AWS Bedrock (kr)
 * **Autentikasi AWS Builder-ID & Social OAuth:** Mendukung login OAuth personal AWS Builder-ID maupun Social OAuth dengan rotasi dan refresh token asinkron.

@@ -71,7 +71,7 @@ function isTrustedWriteMode(info) {
   return uid !== undefined && info.uid === uid && info.gid === gid;
 }
 
-async function findAgyBinary() {
+export async function findAgyBinary() {
   for (const candidate of candidatePaths()) {
     if (!path.isAbsolute(candidate)) continue;
     try {

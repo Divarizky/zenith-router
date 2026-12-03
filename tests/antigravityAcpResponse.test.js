@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseToolCallPayload, parseZenithToolCalls, createToolCallStreamParser, createTurnCollector, mapAcpUsage } from "../src/services/antigravityAcp/response.js";
+import { parseToolCallPayload, parseZenithToolCalls, createToolCallStreamParser, createTurnCollector, mapAcpUsage, stripLeakedToolResults } from "../src/services/antigravityAcp/response.js";
 
 test("ACP tool payload tolerates literal newlines in strings and trailing garbage", () => {
   const call = parseToolCallPayload('{"name":"read","arguments":{"path":"/tmp/project/src/\n  main.kt"}}濾');
@@ -26,6 +26,34 @@ test("maps ACP usage and usage_update notifications", () => {
   collector.onUpdate({ sessionId: "s", update: { sessionUpdate: "usage_update", usage: { inputTokens: 20, outputTokens: 5, cachedReadTokens: 7 } } });
   collector.addUsage({ inputTokens: 15, outputTokens: 8, cachedWriteTokens: 2 });
   assert.deepEqual(collector.usage(), { inputTokens: 27, outputTokens: 8, reasoningTokens: 0, cacheReadTokens: 7, cacheWriteTokens: 2 });
+});
+
+test("strips leaked tool results in chunk-split streams, including typo closing tags", () => {
+  for (const closing of ["</zenith_tool_result>", "</zenith_tool_call>"]) {
+    const text = [];
+    const parser = createToolCallStreamParser({ onText: value => text.push(value) });
+    const input = `before\ntool_result:\n<zenith_tool_result id="call_abc">output${closing}after`;
+    for (let i = 0; i < input.length; i += 2) parser.push(input.slice(i, i + 2));
+    parser.flush();
+    assert.equal(text.join(""), "before\nafter");
+  }
+  const normal = [];
+  const parser = createToolCallStreamParser({ onText: value => normal.push(value) });
+  for (const chunk of ["tool_result", ": just text"]) parser.push(chunk);
+  parser.flush();
+  assert.equal(normal.join(""), "tool_result: just text");
+  assert.equal(stripLeakedToolResults('x\ntool_result:\n<zenith_tool_result id="x">bad</zenith_tool_result>after'), "xafter");
+});
+
+test("parses tool calls before stripping subsequent leaked results", () => {
+  const text = [];
+  const calls = [];
+  const parser = createToolCallStreamParser({ onText: value => text.push(value), onToolCall: value => calls.push(value) });
+  const input = '<zenith_tool_call>{"name":"read","arguments":{}}</zenith_tool_call><zenith_tool_result id="x">bad</zenith_tool_result>after';
+  for (let i = 0; i < input.length; i += 3) parser.push(input.slice(i, i + 3));
+  parser.flush();
+  assert.equal(calls.length, 1);
+  assert.equal(text.join(""), "after");
 });
 
 test("stream parser reports unclosed and invalid tool-call tags without leaking XML", () => {

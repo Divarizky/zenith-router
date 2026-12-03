@@ -15,7 +15,7 @@ import { resetAntigravityAcpCatalogForTests, getAntigravityAcpAccountCatalog, in
 
 const ENABLED_SETTING = "antigravity_acp_enabled";
 const QUOTAS_SETTING = "antigravity_acp_quotas";
-const VALID_STATUSES = new Set(["ready", "needs_login", "unavailable"]);
+const VALID_STATUSES = new Set(["ready", "needs_login", "unavailable", "suspended"]);
 const profileStatuses = new Map();
 const limitedUntil = new Map();
 const activeUse = new Map();
@@ -127,7 +127,7 @@ export function acquireAntigravityAcpAccountUse(accountId) {
 /** Synchronously snapshots routable accounts in list order; limited and needs_login accounts are skipped. */
 export function snapshotAntigravityAcpCandidates() {
   const generation = configGeneration;
-  return getAccounts().filter((a) => a.enabled && !isLimited(a.id) && !needsLogin(a.id) && !(isDerivedWorkerMode() && profileStatuses.get(a.id) === "needs_login"))
+  return getAccounts().filter((a) => a.enabled && !isLimited(a.id) && !needsLogin(a.id) && profileStatuses.get(a.id) !== "suspended" && !(isDerivedWorkerMode() && profileStatuses.get(a.id) === "needs_login"))
     .map((profile) => ({ profile: { ...profile, workerId: workerIdForAccount(profile.id) }, binding: { profileId: profile.id, workerId: workerIdForAccount(profile.id), generation } }));
 }
 
@@ -271,72 +271,16 @@ export async function setAntigravityAcpProfiles(profiles, { expectedGeneration =
 }
 
 /**
- * Safely resolves the Google email from the agy CLI or legacy ACP token file.
- * Strict: Never logs, echoes, or exposes tokens. Fail-safe with short timeout.
+/**
+ * Resolves account identity from local agy metadata only. OAuth HTTP calls are
+ * deliberately not made here; token refresh and identity lookup belong to agy.
  */
-export async function fetchAntigravityAcpGoogleEmail(accountId, { timeoutMs = 4000, fetchFn = globalThis.fetch } = {}) {
+export async function fetchAntigravityAcpGoogleEmail(accountId) {
   if (!isValidAccountId(accountId)) return null;
   const tokenData = await readAccountToken(accountId);
   if (!tokenData) return null;
-
-  // 1. Fast path: check id_token_email directly (agy acp v1.5.18 format)
-  const idTokenEmail = typeof tokenData.email === "string" ? tokenData.email.trim() : null;
-  if (idTokenEmail && idTokenEmail.includes("@") && normalizeAccountName(idTokenEmail)) {
-    return idTokenEmail;
-  }
-
-  const tryUserinfo = async (token) => {
-    try {
-      const userinfoRes = await fetchFn("https://www.googleapis.com/oauth2/v2/userinfo", {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      if (!userinfoRes.ok) return null;
-      const userinfo = await userinfoRes.json().catch(() => null);
-      const email = typeof userinfo?.email === "string" ? userinfo.email.trim() : null;
-      return email && email.includes("@") && normalizeAccountName(email) ? email : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const directAccessToken = tokenData.accessToken;
-
-  if (directAccessToken) {
-    const directEmail = await tryUserinfo(directAccessToken);
-    if (directEmail) return directEmail;
-  }
-
-  const clientId = tokenData.clientId;
-  const clientSecret = tokenData.clientSecret;
-  const refreshToken = tokenData.refreshToken;
-  if (tokenData.source === "agyCli" && idTokenEmail) return idTokenEmail;
-
-  const tokenUri = tokenData.tokenUri;
-
-  if (!clientId || !clientSecret || !refreshToken) return null;
-
-  try {
-    const tokenRes = await fetchFn(tokenUri, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "refresh_token",
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: refreshToken,
-      }).toString(),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!tokenRes.ok) return null;
-    const tokenJson = await tokenRes.json().catch(() => null);
-    const refreshedAccessToken = typeof tokenJson?.access_token === "string" ? tokenJson.access_token.trim() : null;
-    if (!refreshedAccessToken) return null;
-
-    return await tryUserinfo(refreshedAccessToken);
-  } catch {
-    return null;
-  }
+  const email = typeof tokenData.email === "string" ? tokenData.email.trim() : "";
+  return email && email.includes("@") && normalizeAccountName(email) ? email : null;
 }
 
 /**

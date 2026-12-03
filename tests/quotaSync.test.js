@@ -10,8 +10,13 @@ import {
   stopQuotaSyncScheduler,
 } from "../src/services/quotaSync.js";
 import { app } from "../src/index.js";
-import { setAntigravityAcpProfiles, resetAntigravityAcpRuntimeStateForTests } from "../src/services/antigravityAcp/profiles.js";
+import {
+  setAntigravityAcpProfiles,
+  resetAntigravityAcpRuntimeStateForTests,
+  saveAntigravityAcpProfileQuota,
+} from "../src/services/antigravityAcp/profiles.js";
 import { clearAntigravityAcpQuotaCacheForTests } from "../src/services/antigravityAcp/quota.js";
+import { setActiveAntigravityAcpAccount, resetAntigravityAcpPolicyForTests } from "../src/services/antigravityAcp/policy.js";
 
 const ENV_KEY = "ZENITH_QUOTA_SYNC_INTERVAL_MINUTES";
 
@@ -116,12 +121,42 @@ test("quotaSync - runQuotaSyncTick always refreshes, there is no on/off toggle",
   }
 });
 
-test("quotaSync - automatic tick never probes Antigravity ACP accounts", async () => {
+test("quotaSync - automatic tick probes the active Antigravity ACP account", async () => {
   initDb(":memory:");
-  resetAntigravityAcpRuntimeStateForTests(); clearAntigravityAcpQuotaCacheForTests();
-  await setAntigravityAcpProfiles([{ id: "a".repeat(32), name: "ACP", enabled: true }]);
+  resetAntigravityAcpRuntimeStateForTests();
+  resetAntigravityAcpPolicyForTests();
+  clearAntigravityAcpQuotaCacheForTests();
+  const accountId = "a".repeat(32);
+  await setAntigravityAcpProfiles([{ id: accountId, name: "ACP", enabled: true }]);
+  assert.equal(setActiveAntigravityAcpAccount(accountId), true);
+
   const result = await runQuotaSyncTick({ intervalMs: 0 });
-  assert.deepEqual(result, {}, "automatic sync is explicitly configured to exclude ACP probes");
+  assert.ok(Object.hasOwn(result, `acp-${accountId}`), "active ACP is included in an automatic tick");
+  assert.equal(result[`acp-${accountId}`].ok, true, "active ACP probe completes in the test environment");
+});
+
+test("quotaSync - minAgeMs skips an ACP account with a fresh quota snapshot", async () => {
+  initDb(":memory:");
+  resetAntigravityAcpRuntimeStateForTests();
+  resetAntigravityAcpPolicyForTests();
+  clearAntigravityAcpQuotaCacheForTests();
+  const accountId = "b".repeat(32);
+  await setAntigravityAcpProfiles([{ id: accountId, name: "ACP", enabled: true }]);
+  assert.equal(setActiveAntigravityAcpAccount(accountId), true);
+  const checkedAt = Date.now();
+  assert.equal(saveAntigravityAcpProfileQuota(accountId, {
+    status: "ready",
+    windows: [],
+    buckets: [],
+    checkedAt,
+  }), true);
+
+  const result = await syncAllQuotas({
+    minAgeMs: 60_000,
+    includeAcp: "active",
+    allowUsageCommand: true,
+  });
+  assert.deepEqual(result, {}, "fresh ACP quota must not be probed again during cooldown");
 });
 
 test("quotaSync - scheduler off via env, runs first pass on start, stop clears timer", async () => {

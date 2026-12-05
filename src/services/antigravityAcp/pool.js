@@ -65,12 +65,21 @@ function toolCallsMatch(nextCalls, assistantToolCalls) {
   return nextCalls.every((call, index) => hashPooledAcpValue(canonicalValue(normalizedToolCall(call))) === hashPooledAcpValue(canonicalValue(normalizedToolCall(assistantToolCalls[index]))));
 }
 
+function normalizeAssistantText(value) {
+  return String(value ?? "")
+    .replace(/<zenith_tool_result\b[^>]*>[\s\S]*?<\/zenith_tool_result>/gi, " ")
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\t\f\v ]+/g, " ")
+    .replace(/\s*\n\s*/g, "\n")
+    .trim();
+}
+
 function assistantMessageMatches(next, session) {
   if (next?.role !== "assistant") return false;
   if (Array.isArray(session.assistantToolCalls) && session.assistantToolCalls.length > 0) {
     return toolCallsMatch(next.tool_calls, session.assistantToolCalls);
   }
-  if (typeof session.assistantText === "string") return String(next.content ?? "").trim() === session.assistantText.trim();
+  if (typeof session.assistantText === "string") return normalizeAssistantText(next.content) === normalizeAssistantText(session.assistantText);
   return !session.assistantHash || hashPooledAcpValue(next) === session.assistantHash;
 }
 

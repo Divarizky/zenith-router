@@ -212,6 +212,17 @@ test("dashboard renders a per-account login control on the ACP provider and no G
   const authChannelsHtml = renderAgyAuthChannels({ accounts: [{ id: ID, name: "primary", enabled: true, active: true, status: "ready" }] });
   assert.doesNotMatch(authChannelsHtml, /↻ Refresh Models/);
   assert.doesNotMatch(authChannelsHtml, /accounts\/refresh-models/);
+  assert.match(authChannelsHtml, /CLI LOKAL \(agy-zenith\)/);
+  assert.match(authChannelsHtml, /NATIVE · ISOLATED/);
+  assert.match(authChannelsHtml, /Pakai akun Zenith langsung lewat CLI resmi agy/);
+  assert.match(authChannelsHtml, /Interaktif \(TUI\)/);
+  assert.match(authChannelsHtml, /agy-zenith --list-accounts/);
+  assert.match(authChannelsHtml, /atau agy-zenith -p \/usage/);
+  assert.match(authChannelsHtml, /var\(--bg, #18181b\)/);
+  const englishAgyCli = renderAgyAuthChannels({ lang: "en", accounts: [{ id: ID, name: "primary", enabled: true, active: true, status: "ready" }] });
+  assert.match(englishAgyCli, /LOCAL CLI \(agy-zenith\)/);
+  assert.match(englishAgyCli, /Interactive \(TUI\)/);
+  assert.match(englishAgyCli, /Accounts &amp; Quota/);
   assert.match(html, /Auto-switch on limit/);
   assert.doesNotMatch(html, /name="auto_switch"[^>]*checked/);
   assert.match(html, new RegExp(ID));

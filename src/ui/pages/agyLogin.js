@@ -249,11 +249,24 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
     </div>
     ${noticeKey ? `<p class="hint" style="padding: 10px 18px 0;">${escapeHtml(tr(noticeKey))}</p>` : ""}
     ${rows}
-    <div style="padding: 14px 18px; border-top: 1px solid var(--border);">
-      <strong>${escapeHtml(tr("cli_title"))}</strong>
-      <p class="hint">${escapeHtml(tr("cli_hint"))}</p>
-      <pre style="white-space: pre-wrap;">agy-zenith -p "..."\nagy-zenith --account &lt;id&gt; -p "..."\nagy-zenith --list-accounts</pre>
-    </div>
+    <section style="padding: 14px 18px; border-top: 1px solid var(--border); background: var(--bg, #18181b); color: var(--text, #f4f4f5);">
+      <header style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+        <strong>${escapeHtml(tr("cli_title"))}</strong>
+        <span style="padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted, #71717a); font-size: 10px; font-weight: 800; letter-spacing: 0.04em;">${escapeHtml(tr("cli_badge"))}</span>
+      </header>
+      <p class="hint" style="margin: 6px 0 10px; color: var(--muted, #71717a);">${escapeHtml(tr("cli_hint"))}</p>
+      <div style="display: grid; gap: 6px;">
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card, #27272a);">
+          <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_interactive"))}</strong><code style="color: var(--text, #f4f4f5); overflow-wrap: anywhere;">agy-zenith</code><span style="color: var(--muted, #71717a); font-size: 11px;">${escapeHtml(tr("cli_note_interactive"))}</span>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card, #27272a);">
+          <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_headless"))}</strong><code style="color: var(--text, #f4f4f5); overflow-wrap: anywhere;">agy-zenith -p "..."</code><span style="color: var(--muted, #71717a); font-size: 11px;">${escapeHtml(tr("cli_note_headless"))}</span>
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card, #27272a);">
+          <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_status"))}</strong><code style="color: var(--text, #f4f4f5); overflow-wrap: anywhere;">agy-zenith --list-accounts</code><span style="color: var(--muted, #71717a); font-size: 11px;">${escapeHtml(tr("cli_note_status"))}</span>
+        </div>
+      </div>
+    </section>
     <div id="agy-acp-login" hidden style="padding: 14px 18px;"></div>
   </div>${LOGIN_SCRIPT}`;
 }

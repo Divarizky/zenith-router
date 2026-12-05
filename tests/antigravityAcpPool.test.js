@@ -65,6 +65,18 @@ test("apikey and anonymous sessions require an assistant boundary before reusing
   await drainPool();
 });
 
+test("assistant boundary matching tolerates harmless whitespace and CRLF drift", async () => {
+  await setup();
+  const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });
+  const firstMessages = [{ role: "user", content: "Hi" }];
+  rememberPooledAcpSession(lease.entry, { key: "session-whitespace", session: { sessionId: "s-whitespace" }, clientSessionKey: "apikey:key-1", clientSessionSource: "apikey", requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messageHashes: firstMessages.map(hashPooledAcpValue), assistantText: "First line\nSecond line", assistantToolCalls: [] });
+  const match = findPooledAcpSession(lease.entry, { clientSession: { key: "apikey:key-1", source: "apikey" }, requestedModel: "flash", requestedEffort: null, systemPromptHash: "hash", messages: [...firstMessages, { role: "assistant", content: "  First line\r\n  Second line  \n" }, { role: "user", content: "next" }] });
+  assert.ok(match);
+  assert.equal(match.matchedPrefixLen, 2);
+  await releasePooledAcpClient(lease);
+  await drainPool();
+});
+
 test("same initial prompt on an API key never crosses a conversation without a matching assistant reply", async () => {
   await setup();
   const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 }, { createClient: async () => client() });

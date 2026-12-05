@@ -110,6 +110,24 @@ test("accepts OpenAI tools, tool_choice, parallel_tool_calls, and serializes ass
   assert.equal(disabledTools.systemPromptAppend, "");
 });
 
+test("frames multi-turn transcript to focus on the latest user/tool turn", () => {
+  const userTurn = normalizeAcpChatRequest({ ...base, messages: [
+    { role: "user", content: "first" },
+    { role: "assistant", content: "previous answer" },
+    { role: "user", content: "latest request" },
+  ] });
+  assert.equal(userTurn.ok, true);
+  assert.match(userTurn.promptText, /latest request[\s\S]*Continue from the latest user request or tool result[\s\S]*do not repeat or summarize earlier assistant output/);
+
+  const toolTurn = normalizeAcpChatRequest({ ...base, messages: [
+    { role: "user", content: "do work" },
+    { role: "assistant", content: null, tool_calls: [{ function: { name: "run", arguments: {} } }] },
+    { role: "tool", tool_call_id: "call_1", content: "done" },
+  ] });
+  assert.equal(toolTurn.ok, true);
+  assert.match(toolTurn.promptText, /tool_result:[\s\S]*Continue from the latest user request or tool result/);
+});
+
 test("serializes client system messages in prompt blocks and bounds tool history", () => {
   const result = normalizeAcpChatRequest({
     ...base,

@@ -236,6 +236,13 @@ export function normalizeAcpChatRequest(body) {
     }
     promptBlocks.push(...blocks);
   }
+  const conversationMessages = body.messages.filter((message) => message?.role !== "system" && message?.role !== "developer");
+  const lastConversationMessage = conversationMessages.at(-1);
+  if (conversationMessages.length > 1 && lastConversationMessage && (lastConversationMessage.role === "user" || lastConversationMessage.role === "tool")) {
+    const framing = "The transcript above is conversation history. Continue from the latest user request or tool result at the end; do not repeat or summarize earlier assistant output. Fulfill that latest request directly.";
+    turns.push(framing);
+    promptBlocks.push({ type: "text", text: framing });
+  }
   const clientSystemPromptAppend = clientSystemParts.length
     ? `<client_instructions>\n${clientSystemParts.join("\n\n")}\n</client_instructions>`
     : "";

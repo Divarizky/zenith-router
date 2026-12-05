@@ -1293,6 +1293,7 @@ test("native ACP tool turn gets one same-session corrective prompt and yields Op
     assert.equal(prompts.length, 2);
     assert.equal(prompts[0][1].sessionId, prompts[1][1].sessionId);
     assert.match(prompts[1][1].prompt[0].text, /Built-in ACP tools are disabled/);
+    assert.match(prompts[1][1].prompt[0].text, /Fulfill the latest request directly: hello/);
     if (!stream) {
       const data = await response.json();
       assert.equal(data.choices[0].finish_reason, "tool_calls");
@@ -1303,6 +1304,16 @@ test("native ACP tool turn gets one same-session corrective prompt and yields Op
       assert.equal(frames.find((f) => f.choices?.[0]?.finish_reason !== null)?.choices[0].finish_reason, "tool_calls");
     }
   }
+});
+
+test("stream corrective turn flushes buffered malformed tool-call chunks", async () => {
+  await reset([TWO_PROFILES[0]]);
+  const { client } = fakeToolsClient({ initialize: async () => ({ protocolVersion: 1 }), turns: [
+    { updates: [{ sessionUpdate: "tool_call" }] },
+    { updates: [{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: '<zenith_tool_call>{"name":"ping"}' } }] },
+  ] });
+  const response = await executeAntigravityAcp({ body: { ...BODY, stream: true, tools: [{ type: "function", function: { name: "ping", parameters: {} } }] }, createClient: async () => client });
+  assert.match(await response.text(), /"code":"acp_malformed_tool_call"/);
 });
 
 test("native ACP empty corrective turn returns explicit error in streaming and non-streaming", async () => {

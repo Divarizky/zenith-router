@@ -81,6 +81,23 @@ function mergeAcpUsage(current, next) {
   };
 }
 
+function extractLatestUserDirective(messages) {
+  if (!Array.isArray(messages)) return "";
+  const latest = [...messages].reverse().find((message) => message?.role === "user" || message?.role === "tool");
+  if (!latest) return "";
+  let text = typeof latest.content === "string" ? latest.content
+    : Array.isArray(latest.content) ? latest.content.filter((part) => part && ["text", "input_text"].includes(part.type) && typeof part.text === "string").map((part) => part.text).join("\n")
+      : "";
+  text = text.replace(/<zenith_tool_result\b[^>]*>[\s\S]*?<\/zenith_tool_result>/gi, " ").replace(/\s+/g, " ").trim();
+  if (text.length > 1800) text = `${text.slice(0, 900)} … [truncated] … ${text.slice(-700)}`;
+  return text;
+}
+
+function buildCorrectivePrompt(messages) {
+  const directive = extractLatestUserDirective(messages);
+  return `Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output exactly one valid tool call using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text. Do not emit malformed or unclosed tool-call tags.${directive ? ` Fulfill the latest request directly: ${directive}` : ""}`;
+}
+
 function needsToolCorrection({ hasTools, stopReason, malformed, sawNativeToolCall, toolCallCount, text }) {
   return hasTools && stopReason === "end_turn" && toolCallCount === 0 && (malformed || (sawNativeToolCall && !String(text || "").trim()));
 }
@@ -116,6 +133,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   let toolCallText = "";
   let usageRecorded = false;
   let acpUsage = null;
+  const correctivePrompt = buildCorrectivePrompt(body.messages);
   let consumerCancelled = false;
   let promptDispatched = false;
   let turnError = null;
@@ -290,11 +308,16 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
             if (overflowed || settled || consumerCancelled) return;
           }
           if (needsToolCorrection({ hasTools, stopReason: result?.stopReason, malformed: malformedToolCall, sawNativeToolCall, toolCallCount, text: outputText }) && !signal?.aborted) {
+            outputText = "";
             malformedToolCall = false;
             emittedMessageText = false;
-            result = await client.prompt({ sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output exactly one valid tool call using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text. Do not emit malformed or unclosed tool-call tags.' }] });
+            result = await client.prompt({ sessionId, prompt: [{ type: "text", text: correctivePrompt }] });
             acpUsage = mergeAcpUsage(acpUsage, mapAcpUsage(result?.usage));
             if (consumerCancelled || settled || overflowed) return;
+            if (toolParser) {
+              toolParser.flush();
+              if (overflowed || settled || consumerCancelled) return;
+            }
             if (malformedToolCall || (sawNativeToolCall && !emittedMessageText && toolCallCount === 0)) {
               finishError(malformedToolCall ? "acp_malformed_tool_call" : "acp_empty_tool_turn", malformedToolCall ? "ACP returned a malformed tool call after the corrective prompt" : "ACP returned an empty native-tool turn after the corrective prompt");
               turnError = Object.assign(new Error(malformedToolCall ? "ACP malformed tool call" : "ACP empty native-tool turn"), { code: malformedToolCall ? "acp_malformed_tool_call" : "acp_empty_tool_turn" });
@@ -625,6 +648,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
     turnPromptBlocks = delta.promptBlocks;
     turnPromptText = delta.promptText;
   }
+  const correctivePrompt = buildCorrectivePrompt(body.messages);
   const effectivePromptBlocks = turnPromptBlocks.map((block) => ({ ...block }));
   if (!ready.reusedSession && systemPromptAppend && !ready.systemPromptAppliedViaMeta) {
     const firstText = effectivePromptBlocks.find((block) => block.type === "text");
@@ -680,7 +704,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
     if (needsToolCorrection({ hasTools, stopReason, malformed: parsed.malformed, sawNativeToolCall: collector.sawNativeToolCall(), toolCallCount: parsed.toolCalls.length, text }) && !signal?.aborted) {
       collector.resetText();
       collector.resetNativeToolCall();
-      result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: 'Built-in ACP tools are disabled and will always fail. Do not call any native tools. Output exactly one valid tool call using <zenith_tool_call>{"name":"...","arguments":{...}}</zenith_tool_call> or answer in plain text. Do not emit malformed or unclosed tool-call tags.' }] });
+      result = await ready.client.prompt({ sessionId: ready.sessionId, prompt: [{ type: "text", text: correctivePrompt }] });
       if (signal?.aborted || result?.stopReason === "cancelled") return openAiError("ACP turn was cancelled", "request_cancelled", "acp_turn_cancelled", 499);
       stopReason = result?.stopReason;
       text = collector.text();

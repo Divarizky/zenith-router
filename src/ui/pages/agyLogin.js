@@ -249,6 +249,11 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
     </div>
     ${noticeKey ? `<p class="hint" style="padding: 10px 18px 0;">${escapeHtml(tr(noticeKey))}</p>` : ""}
     ${rows}
+    <div style="padding: 14px 18px; border-top: 1px solid var(--border);">
+      <strong>${escapeHtml(tr("cli_title"))}</strong>
+      <p class="hint">${escapeHtml(tr("cli_hint"))}</p>
+      <pre style="white-space: pre-wrap;">agy-zenith -p "..."\nagy-zenith --account &lt;id&gt; -p "..."\nagy-zenith --list-accounts</pre>
+    </div>
     <div id="agy-acp-login" hidden style="padding: 14px 18px;"></div>
   </div>${LOGIN_SCRIPT}`;
 }

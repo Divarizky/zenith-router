@@ -205,6 +205,14 @@ Yang sudah dibuktikan adalah payload: effort yang dikenal sampai ke `reasoning.e
 * **Direct `retry_after` Parsing:** Membaca field `retry_after` langsung dari JSON respons 429 upstream untuk menentukan durasi cooldown akun secara presisi dan meneruskan header `Retry-After`.
 
 ### Provider Antigravity ACP (agy)
+
+Gunakan wrapper lokal `agy-zenith` untuk menjalankan Agy dengan autentikasi akun Zenith yang terisolasi. Alternatifnya `zenith agy`; OpenAI Bridge tetap aktif terpisah.
+
+```sh
+agy-zenith -p "..."
+agy-zenith --account <id> -p "..."
+agy-zenith --list-accounts
+```
 * **Autentikasi Headless ACP Worker:** Menghubungkan akun Google Antigravity melalui proses background worker `agy acp` terisolasi dengan manajemen lifecycle session otomatis.
 * **Live Quota Lokal (Tanpa Probe Otomatis):** Menampilkan estimasi jendela batas pemakaian rolling 5 jam dan 7 hari di `/dashboard/usage` berbasis akuntansi token lokal SQLite (`usage_history`). Job otomatis tidak pernah mengirim probe `/usage`; probe hanya berjalan lewat tombol manual dan hanya bila agent mengiklankan command `usage`.
 * **Tool Calling Bridge (`<zenith_tool_call>`):** Translasi otomatis tool calling dua arah antara format standar agent (OpenAI function / Claude tool_use) dan sintaks tag `<zenith_tool_call>` yang dipahami oleh ACP worker, menjaga integritas argumen JSON secara presisi.

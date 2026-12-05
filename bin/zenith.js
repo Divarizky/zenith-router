@@ -8,7 +8,12 @@ import { startServer, PORT } from "../src/index.js";
 import { getBindHost } from "../src/security.js";
 import { showInterfaceMenu } from "../src/ui/cliMenu.js";
 
-startServer();
+if (process.argv[2] === "agy") {
+  const { runAgyWrapper } = await import("../src/cli/agyWrapper.js");
+  process.exitCode = await runAgyWrapper(process.argv.slice(3));
+} else {
+  startServer();
+
 
 if (process.stdin.isTTY) {
   const hostname = getBindHost();
@@ -17,4 +22,5 @@ if (process.stdin.isTTY) {
   setTimeout(() => {
     showInterfaceMenu({ port: PORT, displayHost });
   }, 300);
+}
 }

@@ -240,6 +240,8 @@ export default {
     saved_notice: "Pengaturan Token Saver berhasil disimpan.",
   },
   agyAcp: {
+    cli_title: "CLI lokal agy-zenith",
+    cli_hint: "Jalankan CLI Agy menggunakan akun yang terisolasi di Zenith.",
     title: "Akun Antigravity ACP",
     hint: "Semua request memakai satu akun aktif sticky. Auto-switch saat limit bersifat opt-in dan tidak mengulang request.",
     enable: "Aktifkan jalur ACP opsional (default nonaktif)",

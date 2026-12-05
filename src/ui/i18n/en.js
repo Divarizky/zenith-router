@@ -240,6 +240,8 @@ export default {
     saved_notice: "Token Saver settings saved successfully.",
   },
   agyAcp: {
+    cli_title: "Local agy-zenith CLI",
+    cli_hint: "Run the Agy CLI using an account isolated by Zenith.",
     title: "Antigravity ACP accounts",
     hint: "All requests use one sticky active account. Auto-switch on limit is opt-in and never replays a request.",
     enable: "Enable optional ACP route (off by default)",

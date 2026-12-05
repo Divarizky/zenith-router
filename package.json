@@ -5,7 +5,8 @@
   "type": "module",
   "main": "src/index.js",
   "bin": {
-    "zenith": "bin/zenith.js"
+    "zenith": "bin/zenith.js",
+    "agy-zenith": "bin/agy-zenith.js"
   },
   "files": [
     "bin",

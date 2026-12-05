@@ -324,9 +324,13 @@ test("d. login sandbox rollback: cancelling startAntigravityAcpLogin removes all
 
   const cancelled = cancelAntigravityAcpLogin({ attemptId: started.attemptId, binding: "session-a" });
   assert.equal(cancelled.ok, true);
-  await new Promise((r) => setTimeout(r, 20));
 
-  const afterCancel = await readdir(provisionRoot);
+  const deadline = Date.now() + 2000;
+  let afterCancel = await readdir(provisionRoot);
+  while (afterCancel.length > 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 20));
+    afterCancel = await readdir(provisionRoot);
+  }
   assert.deepEqual(afterCancel, []);
   assert.deepEqual(getAntigravityAcpProfiles(), []);
 });

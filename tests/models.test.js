@@ -24,13 +24,23 @@ test("Provider Registry - contains core providers", () => {
     "ovhcloud",
     "xkiro",
   ];
+  // Sync-only providers carry no hardcoded model, so their list is empty until
+  // the first successful sync.
+  const syncOnly = new Set(["opencode", "llm7", "ovhcloud"]);
   for (const id of providers) {
     const p = getProvider(id);
     assert.ok(p, `Provider ${id} must exist in registry`);
     assert.strictEqual(p.id, id);
     assert.ok(Array.isArray(p.models), `Provider ${id} must have models array`);
+    if (syncOnly.has(id)) {
+      assert.strictEqual(p.models.length, 0, `Provider ${id} must not hardcode models`);
+      assert.strictEqual(p.freeModelSync, "replace", `Provider ${id} must be replaced by its synced list`);
+      continue;
+    }
     assert.ok(p.models.length > 0, `Provider ${id} must provide at least one model`);
   }
+  assert.strictEqual(getProvider("ovhcloud").syncAllModels, true, "ovhcloud syncs its whole chat catalog");
+  assert.strictEqual(getProvider("llm7").syncAllModels, undefined, "llm7 syncs only free models");
 });
 
 test("Provider Registry - nvidia and cline use standard OpenAI transport", () => {
@@ -75,7 +85,9 @@ test("Provider Registry - new providers use expected configs", () => {
   const ovh = getProvider("ovhcloud");
   assert.strictEqual(ovh.category, "free");
   assert.strictEqual(ovh.noAuth, true);
-  assert.strictEqual(ovh.freeModelSync, undefined, "free access is account-level credit, not per-model");
+  assert.strictEqual(ovh.freeModelSync, "replace", "the synced catalog replaces the list");
+  assert.strictEqual(ovh.syncAllModels, true, "free access is account-level credit, not per-model");
+  assert.strictEqual(ovh.catalogRefresh, undefined, "syncAllModels replaces the catalog refresh");
   assert.strictEqual(ovh.transport.baseUrl, "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/chat/completions");
 
   const xkr = getProvider("xkiro");
@@ -129,25 +141,30 @@ test("Provider Registry - getAvailableModels aggregates model list with provider
   assert.ok(modelIds.some((id) => id.startsWith("nv/")), "Must contain NVIDIA model");
   assert.ok(modelIds.some((id) => id.startsWith("cl/")), "Must contain Cline model");
   assert.ok(modelIds.some((id) => id.startsWith("or/")), "Must contain OpenRouter model");
-  assert.ok(modelIds.some((id) => id.startsWith("llm7/")), "Must contain LLM7 model");
+  assert.ok(!modelIds.some((id) => id.startsWith("llm7/")), "LLM7 has no hardcoded model before a sync");
   assert.ok(modelIds.some((id) => id.startsWith("together/")), "Must contain Together model");
   assert.ok(modelIds.some((id) => id.startsWith("fb/")), "Must contain Freebuff model");
   assert.ok(modelIds.some((id) => id.startsWith("ol/")), "Must contain Ollama model");
   assert.ok(modelIds.some((id) => id.startsWith("cmc/")), "Must contain CommandCode model");
-  assert.ok(modelIds.some((id) => id.startsWith("ovh/")), "Must contain OVHcloud model");
+  assert.ok(!modelIds.some((id) => id.startsWith("ovh/")), "OVHcloud has no hardcoded model before a sync");
   assert.ok(modelIds.some((id) => id.startsWith("xkr/")), "Must contain xKiro model");
 });
 
-test("GET /v1/models - returns OpenAI compatible model list", async () => {
+test("GET /v1/models - returns a valid OpenAI-compatible model list", async () => {
+  initDb(":memory:");
   const res = await app.request("/v1/models");
   assert.strictEqual(res.status, 200);
 
   const json = await res.json();
   assert.strictEqual(json.object, "list");
   assert.ok(Array.isArray(json.data));
-  assert.ok(json.data.length > 0);
+  // Keyless catalogs are empty until their first successful live sync, and no
+  // provider has an account here, so nothing is routable yet.
+  assert.deepStrictEqual(json.data, []);
 
-  const first = json.data[0];
+  const all = await (await app.request("/v1/models?all=true")).json();
+  assert.ok(all.data.length > 0);
+  const first = all.data[0];
   assert.ok(first.id);
   assert.strictEqual(first.object, "model");
   assert.ok(first.owned_by);
@@ -170,6 +187,6 @@ test("GET /v1/models - publishes capabilities and token limits, and omits them w
 
   // Klaim tool calling per provider (gate agentic combo) tetap diterbitkan untuk
   // model yang detail kemampuannya belum diketahui.
-  const claimed = find("oc/big-pickle");
+  const claimed = find("or/openrouter/auto");
   assert.deepEqual(claimed.capabilities, { tools: true });
 });

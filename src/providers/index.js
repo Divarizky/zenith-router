@@ -199,9 +199,9 @@ export function getAllProviders() {
 /**
  * Built-in models of a provider: `{ id, name, source, capabilities }` with source
  * "builtin" or "synced". Providers with `freeModelSync` use their last synced free
- * list: "replace" swaps out the hardcoded list (kept only as a fallback until the
- * first sync), "merge" adds to it. `capabilities` is null when neither the provider
- * API nor the pattern table knows the model.
+ * list: "replace" exposes only that list, so a provider with `models: []` has no
+ * model until its first sync; "merge" adds to the built-in list. `capabilities` is
+ * null when neither the provider API nor the pattern table knows the model.
  */
 export function getProviderModels(p) {
   const withCaps = (m, storedCaps = null) => {

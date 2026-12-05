@@ -12,10 +12,11 @@ export default {
   noAuth: true,
   // Seluruh katalog live OpenCode melayani tool calling; dipakai gate agentic combo.
   supportsTools: true,
-  // Free models change often upstream; the synced list replaces the one below,
-  // which only serves until the first successful sync. The authoritative source
-  // is models.opencode.ai/api.json, not the inference gateway's own model list:
-  // it marks retired models and prices every entry (services/opencodeCatalog.js).
+  // Free models change often upstream, so nothing is hardcoded: the synced list
+  // replaces the catalog wholesale and stays empty until the first sync. The
+  // authoritative source is models.opencode.ai/api.json, not the inference
+  // gateway's own model list: it marks retired models and prices every entry
+  // (services/opencodeCatalog.js).
   freeModelSync: "replace",
   format: "openai",
   transport: {
@@ -33,17 +34,5 @@ export default {
       "x-opencode-client": "cli",
     },
   },
-  // Mirrors the free, non-deprecated part of the catalog at the time of writing.
-  models: [
-    { id: "big-pickle", name: "Big Pickle Free" },
-    { id: "beam-free", name: "Beam Free" },
-    { id: "mimo-v2.6-flash-free", name: "MiMo v2.6 Flash Free" },
-    { id: "glm-5.3-flash-free", name: "GLM 5.3 Flash Free" },
-    { id: "nemotron-3-ultra-free", name: "Nemotron 3 Ultra Free" },
-    { id: "nemotron-3.5-lightning-free", name: "Nemotron 3.5 Lightning Free" },
-    { id: "nemotron-3.5-super-vl-free", name: "Nemotron 3.5 Super VL Free" },
-    { id: "longcat-2.5-preview-free", name: "LongCat 2.5 Preview Free" },
-    { id: "space-bunny-free", name: "Space Bunny Free" },
-    { id: "deepseek-v4.1-flash-free", name: "DeepSeek v4.1 Flash Free" },
-  ],
+  models: [],
 };

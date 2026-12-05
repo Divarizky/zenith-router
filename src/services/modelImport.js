@@ -216,8 +216,8 @@ const IMPORTERS = {
     },
     // The chat endpoint rejects retired ids with `model_unavailable`, and those
     // ids are absent from this list, so the raw payload decides what is gone.
-    // The aliases above are callable without being listed (see registry
-    // builtinAliases), hence they never appear here.
+    // The aliases above are callable without being listed, so they never appear
+    // here and an empty payload is not mistaken for "no aliases".
     liveIds: (json) => listOf(json).map((m) => m.id).filter((id) => typeof id === "string" && id),
   },
   ollama: {
@@ -239,8 +239,9 @@ const IMPORTERS = {
   ovhcloud: {
     url: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1/models",
     public: true,
-    // Free access is account-level credit, not a per-model free tier, so there
-    // is nothing honest to sync as "free"; import offers the full chat list.
+    // Free access is account-level credit, not a per-model free tier, so sync
+    // stores the whole official chat catalog (registry syncAllModels) and import
+    // offers the same full chat list.
     modes: ["all"],
     parse: (json) =>
       listOf(json)

@@ -98,7 +98,9 @@ export function importNotice(query = {}, provider = null) {
     case "synced":
       return {
         ok: true,
-        text: `Sinkron selesai: ${count} model gratis.${retired > 0 ? ` ${retired} model bawaan disembunyikan karena sudah tidak ada di provider.` : ""}`,
+        text: provider?.syncAllModels
+          ? `Sinkron selesai: ${count} model chat dari katalog resmi provider.`
+          : `Sinkron selesai: ${count} model gratis.${retired > 0 ? ` ${retired} model bawaan disembunyikan karena sudah tidak ada di provider.` : ""}`,
       };
     case "refreshed":
       return {
@@ -106,7 +108,12 @@ export function importNotice(query = {}, provider = null) {
         text: count > 0 ? `Katalog diperbarui: ${count} model bawaan sudah tidak ada di provider.` : "Katalog sudah sesuai dengan provider.",
       };
     case "empty":
-      return { ok: false, text: `Sinkron gagal: provider tidak mengembalikan daftar model. ${provider?.freeModelSync ? "Daftar gratis" : "Katalog"} sebelumnya tetap dipakai.` };
+      return {
+        ok: false,
+        text: `Sinkron gagal: provider tidak mengembalikan daftar model. ${
+          provider?.syncAllModels ? "Katalog chat" : provider?.freeModelSync ? "Daftar gratis" : "Katalog"
+        } sebelumnya tetap dipakai.`,
+      };
     case "no_account":
       return { ok: false, text: "Sinkron gagal: butuh akun untuk mengambil daftar model." };
     case "upstream_error":
@@ -158,15 +165,18 @@ export function formatWib(ms) {
 export function syncSummary(p) {
   const state = getModelSyncState(p.id);
   const hours = getSyncIntervalMs() / 3_600_000;
-  const subject = p.freeModelSync ? "Model gratis" : "Katalog model";
+  // syncAllModels providers publish their whole chat catalog; the rest only
+  // publish the free part of theirs.
+  const subject = p.syncAllModels ? "Katalog chat" : p.freeModelSync ? "Model gratis" : "Katalog model";
   const schedule =
     hours > 0
       ? `${subject} disinkron otomatis tiap ${hours} jam.`
       : "Sinkron otomatis dimatikan (ZENITH_MODEL_SYNC_INTERVAL_HOURS=0).";
-  const fallback = p.freeModelSync === "replace" ? "memakai daftar bawaan" : "hanya daftar bawaan yang tampil";
 
   let status;
-  if (!state?.last_success_at) status = `Belum pernah berhasil sinkron, ${fallback}.`;
+  // Nothing is hardcoded, so before the first successful sync there is no list
+  // at all to fall back to; say so instead of announcing a built-in one.
+  if (!state?.last_success_at) status = "Belum pernah berhasil sinkron, jadi belum ada daftar model tersinkron.";
   else if (p.freeModelSync) status = `Terakhir sinkron ${formatWib(state.last_success_at)} (${state.count} model).`;
   else status = `Terakhir sinkron ${formatWib(state.last_success_at)}.`;
 

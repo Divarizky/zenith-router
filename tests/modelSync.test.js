@@ -153,9 +153,9 @@ test("opencode sync - live free list replaces the hardcoded list; paid Zen model
   t.after(() => setCustomExecutor(null));
   initDb(":memory:");
 
-  // Before any sync the hardcoded list is the fallback.
-  assert.ok(ids().includes("oc/big-pickle"));
-  assert.strictEqual(getProviderModels(getProvider("opencode"))[0].source, "builtin");
+  // No hardcoded list: nothing routes until the first successful sync.
+  assert.deepStrictEqual(getProviderModels(getProvider("opencode")), []);
+  assert.ok(!ids().includes("oc/big-pickle"));
 
   const calls = mockUpstream({ "opencode.ai": OPENCODE });
   assert.deepStrictEqual(await syncFreeModels("opencode"), { code: "synced", count: 3 });
@@ -165,7 +165,7 @@ test("opencode sync - live free list replaces the hardcoded list; paid Zen model
   assert.ok(routed.includes("oc/exo-free"));
   assert.ok(routed.includes("oc/big-pickle"), "free without the -free suffix");
   assert.ok(routed.includes("oc/nemotron-3-ultra-free"), "model the legacy /inference/v1 gateway refuses");
-  assert.ok(!routed.includes("oc/union-alpha"), "stale hardcoded model gone after sync");
+  assert.ok(!routed.includes("oc/union-alpha"), "only ids from the live payload route");
   assert.ok(!routed.includes("oc/claude-opus-5-5"), "paid Zen model never synced");
   assert.ok(!routed.includes("oc/muse-spark-1.3-contributor-free"), "deprecated model never synced");
   assert.ok(!routed.includes("oc/jev-1.13-free"), "free evaluation model never synced");
@@ -221,14 +221,14 @@ test("kilocode sync - keeps imported rows (merge providers still offer import)",
   assert.deepStrictEqual(listImportedModels("kilocode").map((m) => m.model_id), ["vendor/paid"]);
 });
 
-test("llm7 sync - live free list merges, and built-ins the catalog dropped stop routing", async (t) => {
+test("llm7 sync - the live free list replaces the catalog; aliases come from the importer", async (t) => {
   t.after(() => setCustomExecutor(null));
   initDb(":memory:");
   const llm7 = getProvider("llm7");
-
-  // `default` and `fast` are chat aliases: callable, never listed.
-  assert.deepStrictEqual(llm7.builtinAliases, ["default", "fast"]);
-  assert.ok(ids().includes("llm7/minimax-m2.7"), "hardcoded model listed before any sync");
+  assert.strictEqual(llm7.freeModelSync, "replace");
+  assert.strictEqual(llm7.catalogRefresh, undefined, "replace mode already carries the catalog");
+  assert.deepStrictEqual(llm7.builtinAliases, undefined, "no static fallback list is kept");
+  assert.deepStrictEqual(getProviderModels(llm7), [], "nothing hardcoded before the first sync");
 
   mockUpstream({ "api.llm7.io": LLM7 });
   const result = await syncFreeModels("llm7");
@@ -237,47 +237,52 @@ test("llm7 sync - live free list merges, and built-ins the catalog dropped stop 
 
   const routed = ids();
   assert.ok(routed.includes("llm7/codestral-latest"), "turbo id from the live list");
-  assert.ok(routed.includes("llm7/some-new-turbo"), "new turbo id merged in");
-  assert.ok(routed.includes("llm7/default"), "alias survives the refresh");
-  assert.ok(routed.includes("llm7/fast"), "alias survives the refresh");
-  assert.ok(routed.includes("llm7/gpt-oss:20b"), "still listed upstream, so kept");
+  assert.ok(routed.includes("llm7/mistral-Nemo-Instruct-2407"), "turbo id from the live list");
+  assert.ok(routed.includes("llm7/some-new-turbo"), "new turbo id from the live list");
+  assert.ok(routed.includes("llm7/default"), "alias emitted by the importer");
+  assert.ok(routed.includes("llm7/fast"), "alias emitted by the importer");
+  assert.ok(!routed.includes("llm7/gpt-oss:20b"), "explicit usage_based_only, so not free");
   assert.ok(!routed.includes("llm7/minimax-m2.7"), "not in the catalog: the chat endpoint answers model_unavailable");
   assert.ok(!routed.includes("llm7/GLM-5.3-Flash"));
-  assert.ok(result.retired > 0);
+  assert.ok(getProviderModels(llm7).every((m) => m.source === "synced"));
 });
 
-test("llm7 sync - an empty payload never retires built-in models despite builtinAliases", async (t) => {
-  t.after(() => setCustomExecutor(null));
-  initDb(":memory:");
-  assert.ok(ids().includes("llm7/minimax-m2.7"));
-
-  mockUpstream({ "api.llm7.io": { payload: { data: [] } } });
-  const result = await syncFreeModels("llm7");
-  assert.strictEqual(result.code, "empty");
-  assert.strictEqual(listRetiredModels("llm7").length, 0, "no built-in is retired when upstream returns empty payload");
-  assert.ok(ids().includes("llm7/minimax-m2.7"), "built-ins stay routable");
-});
-
-test("llm7 sync - a built-in that reappears upstream routes again", async (t) => {
+test("llm7 sync - ids absent from the new payload disappear", async (t) => {
   t.after(() => setCustomExecutor(null));
   initDb(":memory:");
   mockUpstream({ "api.llm7.io": LLM7 });
   await syncFreeModels("llm7");
-  assert.ok(!ids().includes("llm7/minimax-m2.7"));
+  assert.ok(ids().includes("llm7/codestral-latest"));
 
   mockUpstream({
     "api.llm7.io": { payload: { data: [{ id: "minimax-m2.7", tier: "turbo" }] } },
   });
   await syncFreeModels("llm7");
   const routed = ids();
-  assert.ok(routed.includes("llm7/minimax-m2.7"), "the retired set is rewritten, not accumulated");
-  assert.ok(!routed.includes("llm7/codestral-latest"), "built-in absent from this payload is held back");
+  assert.ok(routed.includes("llm7/minimax-m2.7"), "a newly listed turbo id routes");
+  assert.ok(routed.includes("llm7/default"), "the alias is always emitted by the importer");
+  assert.ok(!routed.includes("llm7/codestral-latest"), "id absent from this payload is dropped");
+});
+
+test("llm7 sync - a failed or empty fetch keeps the previous synced list", async (t) => {
+  t.after(() => setCustomExecutor(null));
+  initDb(":memory:");
+  mockUpstream({ "api.llm7.io": LLM7 });
+  await syncFreeModels("llm7");
+
+  mockUpstream({ "api.llm7.io": { payload: { data: [] } } });
+  assert.strictEqual((await syncFreeModels("llm7")).code, "empty");
+  assert.ok(ids().includes("llm7/codestral-latest"), "the previous list stays on an empty payload");
+
+  mockUpstream({ "api.llm7.io": { payload: {}, status: 503 } });
+  assert.strictEqual((await syncFreeModels("llm7")).code, "upstream_error");
+  assert.ok(ids().includes("llm7/codestral-latest"), "the previous list stays on an error");
 });
 
 test("kilo-free sync - the live free list replaces the hardcoded catalog", async (t) => {
   t.after(() => setCustomExecutor(null));
   initDb(":memory:");
-  assert.ok(ids().includes("kcf/liquid/lfm-2.5-2.6b:free"), "hardcoded row before sync");
+  assert.deepStrictEqual(getProviderModels(getProvider("kilo-free")), [], "nothing hardcoded before the first sync");
 
   mockUpstream({ "api.kilo.ai": KILO });
   assert.deepStrictEqual(await syncFreeModels("kilo-free"), { code: "synced", count: 3 });
@@ -290,43 +295,41 @@ test("kilo-free sync - the live free list replaces the hardcoded catalog", async
   assert.ok(getProviderModels(getProvider("kilo-free")).every((m) => m.source === "synced"));
 });
 
-test("catalog refresh - ovhcloud retires built-ins the live list dropped", async (t) => {
+test("ovhcloud sync - stores the whole official chat catalog, paid entries included", async (t) => {
   t.after(() => setCustomExecutor(null));
   initDb(":memory:");
-  assert.ok(ids().includes("ovh/Qwen2.5-VL-72B-Instruct"));
+  assert.deepStrictEqual(getProviderModels(getProvider("ovhcloud")), [], "nothing hardcoded before the first sync");
 
-  mockUpstream({
-    "kepler.ai.cloud.ovh.net": {
-      payload: {
-        data: [
-          { id: "gpt-oss-120b", context_length: 131072, max_completion_tokens: 32768 },
-          { id: "Mistral-Small-3.2-24B-Instruct-2506", context_length: 32768, max_completion_tokens: 8192 },
-          { id: "text-embedding-3-large", context_length: 8192, max_completion_tokens: 0 },
-        ],
-      },
-    },
-  });
+  mockUpstream({ "kepler.ai.cloud.ovh.net": OVH });
+  assert.deepStrictEqual(await syncFreeModels("ovhcloud"), { code: "synced", count: 2 });
 
-  const result = await refreshProviderCatalog("ovhcloud");
-  assert.strictEqual(result.code, "refreshed");
-  assert.strictEqual(result.retired, 3);
   const routed = ids();
   assert.ok(routed.includes("ovh/gpt-oss-120b"));
-  assert.ok(!routed.includes("ovh/Qwen3.6-27B"));
-  assert.ok(!routed.includes("ovh/Qwen2.5-VL-72B-Instruct"));
-  assert.ok(!routed.includes("ovh/gpt-oss-20b"));
-  assert.strictEqual(listSyncedModels("ovhcloud").length, 0, "no free list is invented");
+  assert.ok(
+    routed.includes("ovh/Qwen3.5-397B-A17B"),
+    "paid, but anonymous access is account-level credit, so the whole catalog is stored"
+  );
+  assert.ok(!routed.includes("ovh/Qwen3Guard-Gen-0.6B"), "guard models are not chat models");
+  assert.deepStrictEqual(listSyncedModels("ovhcloud").map((m) => m.model_id).sort(), [
+    "Qwen3.5-397B-A17B",
+    "gpt-oss-120b",
+  ]);
+  assert.strictEqual(getModelSyncState("ovhcloud").count, 2, "the state counts the stored list");
 });
 
-test("catalog refresh - an empty payload never retires the whole catalog", async (t) => {
+test("ovhcloud sync - a failed or empty payload keeps the previous synced list", async (t) => {
   t.after(() => setCustomExecutor(null));
   initDb(":memory:");
-  mockUpstream({ "kepler.ai.cloud.ovh.net": { payload: { data: [] } } });
+  mockUpstream({ "kepler.ai.cloud.ovh.net": OVH });
+  await syncFreeModels("ovhcloud");
 
-  const result = await refreshProviderCatalog("ovhcloud");
-  assert.strictEqual(result.code, "empty");
-  assert.strictEqual(result.retired, 0);
-  assert.ok(ids().includes("ovh/Qwen3.6-27B"), "built-ins stay when upstream answers nothing");
+  mockUpstream({ "kepler.ai.cloud.ovh.net": { payload: { data: [] } } });
+  assert.strictEqual((await syncFreeModels("ovhcloud")).code, "empty");
+  assert.ok(ids().includes("ovh/Qwen3.5-397B-A17B"), "the previous list stays when upstream answers nothing");
+
+  mockUpstream({ "kepler.ai.cloud.ovh.net": { payload: {}, status: 503 } });
+  assert.strictEqual((await syncFreeModels("ovhcloud")).code, "upstream_error");
+  assert.ok(ids().includes("ovh/Qwen3.5-397B-A17B"), "the previous list stays on an error");
   assert.strictEqual(getModelSyncState("ovhcloud").ok, 0);
 });
 
@@ -417,18 +420,16 @@ test("ollama sync - the public list is filtered by what a free key can actually 
   assert.ok(!routed.includes("ol/glm-5.3"), "a paid model is not synced as free");
 });
 
-test("ovhcloud - free access is account-level credit, so sync is unsupported", async (t) => {
+test("ovhcloud - import still offers the live chat list beside the sync", async (t) => {
   t.after(() => setCustomExecutor(null));
   initDb(":memory:");
   mockUpstream({ "ovh.net": OVH });
 
-  assert.deepStrictEqual(await syncFreeModels("ovhcloud"), { code: "unsupported", count: 0 });
-  // Import still offers the live chat list.
   assert.deepStrictEqual(getImportModes(getProvider("ovhcloud")), ["all"]);
   const imported = await importProviderModels("ovhcloud", "all");
   assert.strictEqual(imported.code, "imported");
-  // gpt-oss-120b is built-in; the rest are imported (chat only, guard models dropped).
-  assert.strictEqual(imported.count, 1);
+  // No model is built-in now, so both chat models are imported (guard models dropped).
+  assert.strictEqual(imported.count, 2);
   assert.ok(ids().includes("ovh/Qwen3.5-397B-A17B"));
   assert.ok(!ids().includes("ovh/Qwen3Guard-Gen-0.6B"), "guard models are not chat models");
 });
@@ -507,10 +508,11 @@ test("sync - only providers with freeModelSync; disabled toggles still apply", a
     "ollama",
     "opencode",
     "openrouter",
+    "ovhcloud",
     "xkiro",
   ]);
-  // 10 public providers make calls (+1 dari sync commandcode langsung di atas); freebuff dan glm return no_account tanpa calls
-  assert.strictEqual(calls.length, 11);
+  // 11 public providers make calls (+1 dari sync commandcode langsung di atas); freebuff dan glm return no_account tanpa calls
+  assert.strictEqual(calls.length, 12);
 
   disableModel("opencode", "exo-free");
   assert.ok(!ids().includes("oc/exo-free"));
@@ -534,30 +536,32 @@ test("sync interval - env override, default 6h, 0 turns the scheduler off", () =
   }
 });
 
-test("dashboard - catalog-only provider offers Sync Now and reports retired ids", async (t) => {
+test("dashboard - OVHcloud Sync Now fetches its live chat catalog", async (t) => {
   t.after(() => setCustomExecutor(null));
   initDb(":memory:");
 
-  // OVHcloud has no per-model free tier, but its catalog can still drift.
   const html = await (await app.request("/dashboard/providers/ovhcloud")).text();
-  assert.ok(html.includes("Katalog model disinkron otomatis"));
+  assert.ok(html.includes("Katalog chat disinkron otomatis"));
+  assert.ok(html.includes("Sinkron mengambil seluruh katalog model chat resmi"));
   assert.ok(html.includes("Sinkron Sekarang"));
-  assert.ok(html.includes("menyembunyikan model bawaan yang sudah tidak ada"));
 
   mockUpstream({
     "kepler.ai.cloud.ovh.net": {
-      payload: { data: [{ id: "gpt-oss-120b", context_length: 131072, max_completion_tokens: 32768 }] },
+      payload: { data: [
+        { id: "gpt-oss-120b", context_length: 131072, max_completion_tokens: 32768 },
+        { id: "Qwen3.5-397B-A17B", context_length: 262144, max_completion_tokens: 262144 },
+      ] },
     },
   });
   const fd = new FormData();
   fd.append("provider", "ovhcloud");
   const res = await app.request("/dashboard/providers/models/sync", { method: "POST", body: fd });
   assert.strictEqual(res.status, 302);
-  assert.strictEqual(res.headers.get("location"), "/dashboard/providers/ovhcloud?sync=refreshed&count=4&retired=4");
+  assert.strictEqual(res.headers.get("location"), "/dashboard/providers/ovhcloud?sync=synced&count=2");
 
   const page = await (await app.request(res.headers.get("location"))).text();
-  assert.ok(page.includes("4 model bawaan sudah tidak ada di provider"));
-  assert.ok(page.includes("Katalog diperbarui"));
+  assert.ok(page.includes("Sinkron selesai: 2 model chat dari katalog resmi provider."));
+  assert.ok(page.includes("ovh/Qwen3.5-397B-A17B"));
 });
 
 test("dashboard - manual sync rebuilds the managed combos without probing upstream", async (t) => {

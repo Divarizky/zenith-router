@@ -143,15 +143,22 @@ export async function syncFreeModels(providerId) {
     return fetched.status ? { code: fetched.code, count: 0, status: fetched.status } : { code: fetched.code, count: 0 };
   }
 
-  // An empty liveIds list on a catalog-refresh provider indicates an upstream hiccup
+  // An empty liveIds list on a catalog provider indicates an upstream hiccup
   // rather than a full catalog withdrawal; do not wipe or retire existing models.
-  if (provider.catalogRefresh && (!fetched.liveIds || fetched.liveIds.length === 0)) {
+  // A replace provider is the same: its synced list is the catalog, so an empty
+  // payload must keep the last-known-good rows instead of erasing them.
+  if (
+    (provider.catalogRefresh || provider.freeModelSync === "replace") &&
+    (!fetched.liveIds || fetched.liveIds.length === 0)
+  ) {
     recordState(provider.id, { ok: false, error: ERROR_TEXT.empty });
     return { code: "empty", count: 0 };
   }
 
-  const free = fetched.models.filter((m) => m.isFree);
-  if (free.length === 0) {
+  // Providers whose free access is not per-model (OVHcloud's account credit)
+  // sync their whole official chat catalog; the rest keep only free models.
+  const toStore = provider.syncAllModels === true ? fetched.models : fetched.models.filter((m) => m.isFree);
+  if (toStore.length === 0) {
     recordState(provider.id, { ok: false, error: ERROR_TEXT.empty });
     return { code: "empty", count: 0 };
   }
@@ -169,19 +176,19 @@ export async function syncFreeModels(providerId) {
     if (provider.freeModelSync === "replace") {
       db.prepare("DELETE FROM imported_models WHERE provider = ?").run(provider.id);
     }
-    for (const m of free) insert.run(provider.id, m.id, m.name || null, m.capabilities ? JSON.stringify(m.capabilities) : null, now);
+    for (const m of toStore) insert.run(provider.id, m.id, m.name || null, m.capabilities ? JSON.stringify(m.capabilities) : null, now);
     db.exec("COMMIT");
   } catch (err) {
     db.exec("ROLLBACK");
     throw err;
   }
-  recordState(provider.id, { ok: true, count: free.length });
+  recordState(provider.id, { ok: true, count: toStore.length });
   const { retired } = retireMissingBuiltins(provider, fetched.liveIds);
   // `retired` is only reported for providers that mirror their static catalog, so
   // the shape of the result stays stable for the free-only providers.
   return provider.catalogRefresh && provider.freeModelSync !== "replace"
-    ? { code: "synced", count: free.length, retired }
-    : { code: "synced", count: free.length };
+    ? { code: "synced", count: toStore.length, retired }
+    : { code: "synced", count: toStore.length };
 }
 
 /** Sync every provider that declares freeModelSync; one failure doesn't stop the rest. */
@@ -198,9 +205,9 @@ export async function syncAllFreeModels() {
 }
 
 /**
- * Refresh every catalog that mirrors upstream, including providers with no free
- * list (OVHcloud). Runs alongside the free sync so the dashboard notice and the
- * retired set stay in step; a failure on one provider does not stop the rest.
+ * Refresh every catalog that mirrors upstream and is not already covered by
+ * `syncAllFreeModels` (which includes the freeModelSync providers). A failure on
+ * one provider does not stop the rest.
  */
 export async function syncAllCatalogs() {
   const results = await syncAllFreeModels();

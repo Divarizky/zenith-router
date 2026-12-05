@@ -501,9 +501,11 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
           ? `<div class="model-sync-strip">
               ${syncSummary(p)}
               <p class="hint" style="margin-top: 0.25rem; font-size: 0.8rem;">${
-                p.catalogRefresh
-                  ? "Sinkron mencocokkan daftar model dengan katalog provider dan menyembunyikan model bawaan yang sudah tidak ada di sana."
-                  : "Sinkron mengambil daftar model gratis resmi dari provider."
+                p.syncAllModels
+                  ? "Sinkron mengambil seluruh katalog model chat resmi dari provider."
+                  : p.catalogRefresh
+                    ? "Sinkron mencocokkan daftar model dengan katalog provider dan menyembunyikan model bawaan yang sudah tidak ada di sana."
+                    : "Sinkron mengambil daftar model gratis resmi dari provider."
               }${importModes.length > 0 ? " Import menambahkan model live dari akun Anda." : ""}</p>
             </div>`
           : ""

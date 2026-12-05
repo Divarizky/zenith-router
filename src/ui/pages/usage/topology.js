@@ -5,7 +5,8 @@ import { getAllProviders, getProvider } from "../../../providers/index.js";
 import { listAntigravityAcpProfiles } from "../../../services/antigravityAcp/profiles.js";
 import { escapeHtml } from "../../html.js";
 import { getProviderIconPath } from "../../assets.js";
-import { TOPOLOGY_STYLES, TOPOLOGY_SCRIPT } from "./topologyAssets.js";
+import { TOPOLOGY_STYLES } from "./topologyStyles.js";
+import { TOPOLOGY_SCRIPT } from "./topologyScript.js";
 
 /**
  * Build router-centered topology data: linked providers + per-provider usage.

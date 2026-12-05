@@ -4,10 +4,12 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import path from "node:path";
 import fs from "node:fs";
 import net from "node:net";
+import dns from "node:dns";
 import { fileURLToPath } from "node:url";
 
+if (typeof dns.setDefaultResultOrder === "function") dns.setDefaultResultOrder("ipv4first");
 if (typeof net.setDefaultAutoSelectFamilyAttemptTimeout === "function") {
-  net.setDefaultAutoSelectFamilyAttemptTimeout(2000);
+  net.setDefaultAutoSelectFamilyAttemptTimeout(300);
 }
 // Versi tampilan (banner CLI, /health, sidebar) dibaca dari package.json agar tidak basi saat bump.
 import pkg from "../package.json" with { type: "json" };

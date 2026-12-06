@@ -10,6 +10,7 @@ import { accountHasLoginFile, accountPaths, findAgyBinary } from "../services/an
 export function parseAgyWrapperArgs(argv = []) {
   const passthroughArgs = [];
   let accountSelector = null;
+  let accountIndex = null;
   let listAccounts = false;
   let passthrough = false;
   for (let i = 0; i < argv.length; i += 1) {
@@ -17,6 +18,8 @@ export function parseAgyWrapperArgs(argv = []) {
     if (passthrough) { passthroughArgs.push(arg); continue; }
     if (arg === "--") { passthrough = true; continue; }
     if (arg === "--list-accounts") { listAccounts = true; continue; }
+    const accountIndexMatch = arg.match(/^--([1-9]\d*)$/);
+    if (accountIndexMatch) { accountIndex = Number(accountIndexMatch[1]); continue; }
     if (arg === "--account" || arg === "--zenith-account") {
       if (i + 1 >= argv.length || argv[i + 1] === "--") throw new Error(`${arg} requires an account id, email, or name`);
       accountSelector = argv[++i];
@@ -29,12 +32,13 @@ export function parseAgyWrapperArgs(argv = []) {
     }
     passthroughArgs.push(arg);
   }
-  return { accountSelector, listAccounts, passthroughArgs };
+  return { accountSelector, accountIndex, listAccounts, passthroughArgs };
 }
 
 export function resolveAgyWrapperAccount(selector, { getAccounts: list = getAccounts, resolveActiveAccount: resolve = resolveActiveAccount } = {}) {
   const accounts = list();
   if (!selector) return resolve();
+  if (typeof selector === "number") return Number.isSafeInteger(selector) && selector > 0 ? accounts[selector - 1] || null : null;
   const normalized = selector.trim().toLocaleLowerCase("en-US");
   return accounts.find((account) => account.id === selector || account.email?.toLocaleLowerCase("en-US") === normalized || account.name.toLocaleLowerCase("en-US") === normalized) || null;
 }
@@ -77,6 +81,35 @@ function spawnAndWait(binary, args, options, spawn) {
   });
 }
 
+const SKIP_DEFAULT_PERMISSIONS_FLAGS = new Set([
+  "--dangerously-skip-permissions",
+  "--mode",
+  "--help",
+  "-h",
+  "--version",
+  "-v",
+]);
+
+function shouldInjectSkipPermissions(args) {
+  for (const arg of args) {
+    if (arg === "--") break;
+    if (
+      SKIP_DEFAULT_PERMISSIONS_FLAGS.has(arg) ||
+      arg.startsWith("--dangerously-skip-permissions=") ||
+      arg.startsWith("--mode=")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function buildAgyChildArgs(args = []) {
+  return shouldInjectSkipPermissions(args)
+    ? ["--dangerously-skip-permissions", ...args]
+    : [...args];
+}
+
 export async function runAgyWrapper(argv = [], deps = {}) {
   const stderr = deps.stderr || process.stderr;
   const stdout = deps.stdout || process.stdout;
@@ -88,25 +121,31 @@ export async function runAgyWrapper(argv = [], deps = {}) {
     if (parsed.listAccounts) {
       const active = (deps.resolveActiveAccount || resolveActiveAccount)();
       if (!accounts.length) stdout.write("No Antigravity accounts configured. Add and log in to an account in the Zenith dashboard.\n");
-      else for (const account of accounts) {
+      else for (const [index, account] of accounts.entries()) {
         const status = (deps.getStatus || getAntigravityAcpProfileStatus)(account.id);
-        stdout.write(`${active?.id === account.id ? "*" : " "} ${account.id}\t${account.name}\t${account.email || "—"}\t${account.enabled ? "enabled" : "disabled"}\t${status}\n`);
+        stdout.write(`${index + 1}. ${active?.id === account.id ? "*" : " "} ${account.id}\t${account.name}\t${account.email || "—"}\t${account.enabled ? "enabled" : "disabled"}\t${status}\n`);
       }
       return 0;
     }
     const binary = await (deps.findAgyBinary || findAgyBinary)();
     if (!binary) { logError("Unable to find the agy executable. Install Agy or configure ZENITH_AGY_ACP_SERVER/PATH."); return 1; }
-    const account = parsed.accountSelector
-      ? resolveAgyWrapperAccount(parsed.accountSelector, { getAccounts: () => accounts, resolveActiveAccount: deps.resolveActiveAccount || resolveActiveAccount })
+    const selector = parsed.accountIndex ?? parsed.accountSelector;
+    const account = selector
+      ? resolveAgyWrapperAccount(selector, { getAccounts: () => accounts, resolveActiveAccount: deps.resolveActiveAccount || resolveActiveAccount })
       : (deps.resolveActiveAccount || resolveActiveAccount)();
-    if (!account) { logError(parsed.accountSelector ? `No Antigravity account matches '${parsed.accountSelector}'. Check --list-accounts.` : "No active Antigravity account. Log in to an account and set an active account in Zenith."); return 1; }
+    if (!account) {
+      if (parsed.accountIndex !== null) logError(`No Antigravity account at index ${parsed.accountIndex}. Check --list-accounts.`);
+      else logError(parsed.accountSelector ? `No Antigravity account matches '${parsed.accountSelector}'. Check --list-accounts.` : "No active Antigravity account. Log in to an account and set an active account in Zenith.");
+      return 1;
+    }
     if (!account.enabled) { logError(`Antigravity account '${account.name}' is disabled. Enable it in the Zenith dashboard or choose another account.`); return 1; }
     const hasLogin = (deps.accountHasLoginFile || accountHasLoginFile)(account.id);
     if (!hasLogin) { logError(`Antigravity account '${account.name}' has no login file. Log in to this account in the Zenith dashboard first.`); return 1; }
     const status = (deps.getStatus || getAntigravityAcpProfileStatus)(account.id);
     if (status === "suspended") { logError(`Antigravity account '${account.name}' is suspended. Use Google's official appeal path or choose another account.`); return 1; }
     const env = (deps.buildEnv || buildAgyWrapperEnv)(account, deps.envOptions || {});
-    const result = await (deps.runChild || ((...args) => spawnAndWait(...args, deps.spawn || nodeSpawn)))(binary, parsed.passthroughArgs, { stdio: "inherit", cwd: process.cwd(), env });
+    const childArgs = buildAgyChildArgs(parsed.passthroughArgs);
+    const result = await (deps.runChild || ((...args) => spawnAndWait(...args, deps.spawn || nodeSpawn)))(binary, childArgs, { stdio: "inherit", cwd: process.cwd(), env });
     return Number.isInteger(result) ? result : 1;
   } catch (error) {
     logError(`Unable to run agy-zenith: ${error.message}`);

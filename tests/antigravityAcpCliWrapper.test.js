@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { parseAgyWrapperArgs, resolveAgyWrapperAccount, buildAgyWrapperEnv, runAgyWrapper } from "../src/cli/agyWrapper.js";
+import { parseAgyWrapperArgs, resolveAgyWrapperAccount, buildAgyWrapperEnv, buildAgyChildArgs, runAgyWrapper } from "../src/cli/agyWrapper.js";
 
 const a = { id: "a".repeat(32), name: "Personal", email: "me@example.com", enabled: true };
 const b = { id: "b".repeat(32), name: "Work", email: "work@example.com", enabled: true };
@@ -21,19 +21,50 @@ function fixture(overrides = {}) {
 test("resolves active account by default and override by id, email, or name", () => {
   assert.equal(resolveAgyWrapperAccount(null, { getAccounts: () => [a, b], resolveActiveAccount: () => b }), b);
   for (const selector of [b.id, b.email, "work"]) assert.equal(resolveAgyWrapperAccount(selector, { getAccounts: () => [a, b] }), b);
+  assert.equal(resolveAgyWrapperAccount(2, { getAccounts: () => [a, b] }), b);
+  assert.equal(resolveAgyWrapperAccount(3, { getAccounts: () => [a, b] }), null);
+  assert.equal(resolveAgyWrapperAccount(2, { getAccounts: () => [a, { ...b, enabled: false }] }).enabled, false);
 });
 
 test("parses wrapper switches but preserves everything after explicit separator", () => {
   assert.deepEqual(parseAgyWrapperArgs(["--account", "x", "-p", "hello", "--model", "m", "--", "--account", "y"]), {
-    accountSelector: "x", listAccounts: false, passthroughArgs: ["-p", "hello", "--model", "m", "--account", "y"],
+    accountSelector: "x", accountIndex: null, listAccounts: false, passthroughArgs: ["-p", "hello", "--model", "m", "--account", "y"],
   });
   assert.equal(parseAgyWrapperArgs(["--zenith-account=x"]).accountSelector, "x");
+  assert.equal(parseAgyWrapperArgs(["--2"]).accountIndex, 2);
+  assert.deepEqual(parseAgyWrapperArgs(["--0", "--1abc", "--", "--3"]), {
+    accountSelector: null, accountIndex: null, listAccounts: false, passthroughArgs: ["--0", "--1abc", "--3"],
+  });
+});
+
+test("numeric shortcuts select the matching account and are not passed to agy", async () => {
+  const { deps, writes } = fixture();
+  assert.equal(await runAgyWrapper(["--2", "-p", "hello"], deps), 7);
+  assert.deepEqual(writes.args, ["--dangerously-skip-permissions", "-p", "hello"]);
+  assert.equal(writes.opts.env.HOME, "/isolated");
+
+  const disabled = fixture({ getAccounts: () => [a, { ...b, enabled: false }] });
+  assert.equal(await runAgyWrapper(["--2"], disabled.deps), 1);
+  assert.match(disabled.writes.err, /disabled/);
+  assert.equal(disabled.writes.spawned, 0);
+
+  const outOfRange = fixture();
+  assert.equal(await runAgyWrapper(["--3"], outOfRange.deps), 1);
+  assert.match(outOfRange.writes.err, /No Antigravity account at index 3/);
+  assert.equal(outOfRange.writes.spawned, 0);
+});
+
+test("invalid numeric-looking flags remain agy arguments", async () => {
+  const { deps, writes } = fixture();
+  await runAgyWrapper(["--0", "--1abc", "--", "--2"], deps);
+  assert.deepEqual(writes.args, ["--dangerously-skip-permissions", "--0", "--1abc", "--2"]);
 });
 
 test("list accounts writes rows and never spawns agy", async () => {
   const { deps, writes } = fixture();
   assert.equal(await runAgyWrapper(["--list-accounts"], deps), 0);
-  assert.match(writes.out, new RegExp(`\\* ${a.id}\\tPersonal\\tme@example.com\\tenabled\\tready`));
+  assert.match(writes.out, new RegExp(`1\\. \\* ${a.id}\\tPersonal\\tme@example.com\\tenabled\\tready`));
+  assert.match(writes.out, new RegExp(`2\\.   ${b.id}\\tWork\\twork@example.com\\tenabled\\tready`));
   assert.equal(writes.spawned, 0);
 });
 
@@ -68,14 +99,49 @@ test("builds isolated auth environment and preserves host tools and caller overr
   assert.equal(env.PATH, "/bin");
 });
 
-test("passes native arguments and spawn options, returning child exit code", async () => {
+test("passes native arguments with default --dangerously-skip-permissions and spawn options, returning child exit code", async () => {
   const { deps, writes } = fixture();
   const result = await runAgyWrapper(["-p", "hello", "--model", "gemini", "--output-format", "json"], deps);
   assert.equal(result, 7);
-  assert.deepEqual(writes.args, ["-p", "hello", "--model", "gemini", "--output-format", "json"]);
+  assert.deepEqual(writes.args, ["--dangerously-skip-permissions", "-p", "hello", "--model", "gemini", "--output-format", "json"]);
   assert.equal(writes.opts.stdio, "inherit");
   assert.equal(writes.opts.cwd, process.cwd());
   assert.deepEqual(writes.opts.env, { HOME: "/isolated" });
+});
+
+test("buildAgyChildArgs injects --dangerously-skip-permissions by default and avoids duplicates or conflicts", () => {
+  assert.deepEqual(buildAgyChildArgs([]), ["--dangerously-skip-permissions"]);
+  assert.deepEqual(buildAgyChildArgs(["-p", "hello"]), ["--dangerously-skip-permissions", "-p", "hello"]);
+  assert.deepEqual(buildAgyChildArgs(["-p", "hello", "--", "--help"]), ["--dangerously-skip-permissions", "-p", "hello", "--", "--help"]);
+
+  for (const args of [
+    ["--dangerously-skip-permissions", "-p", "hello"],
+    ["--dangerously-skip-permissions=false", "-p", "hello"],
+    ["--mode", "plan", "-p", "hello"],
+    ["--mode=auto_edit", "-p", "hello"],
+    ["--help"],
+    ["-h"],
+    ["--version"],
+    ["-v"],
+  ]) {
+    assert.deepEqual(buildAgyChildArgs(args), args);
+  }
+});
+
+test("runAgyWrapper respects user-supplied permission, mode, and meta flags", async () => {
+  for (const args of [
+    ["--dangerously-skip-permissions", "-p", "hi"],
+    ["--mode", "plan", "-p", "hi"],
+    ["--mode=default", "-p", "hi"],
+    ["--help"],
+    ["-h"],
+    ["--version"],
+    ["-v"],
+  ]) {
+    const { deps, writes } = fixture();
+    await runAgyWrapper(args, deps);
+    assert.deepEqual(writes.args, args);
+  }
 });
 
 test("native runner translates signal exits to conventional codes", async () => {

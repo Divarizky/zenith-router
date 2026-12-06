@@ -1,5 +1,25 @@
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-07
+
+Zenith Router v2.4.0 menambahkan CLI wrapper lokal `agy-zenith` untuk Antigravity ACP beserta shortcut pemilihan akun, sinkronisasi katalog model dinamis untuk provider keyless, serta perbaikan stabilitas jaringan dan corrective retry ACP.
+
+### Fitur
+
+- **CLI Wrapper `agy-zenith` (`zenith agy`)**:
+  - Menjalankan binary `agy` lokal dengan isolasi folder akun Zenith (`HOME`, `GEMINI_HOME`, `AGY_ACP_FORCE_FILE_TOKEN_STORAGE=1`) tanpa melewati OpenAI HTTP bridge.
+  - `--list-accounts` menampilkan daftar akun bernomor urut 1-based beserta status aktif, id, nama, email, dan status profil.
+  - Mendukung shortcut pemilihan akun berbasis nomor urut (`--1`, `--2`, dst.) selain `--account` / `--zenith-account` (id, email, atau nama).
+  - Menyuntikkan `--dangerously-skip-permissions` secara default sebelum argumen passthrough, kecuali `--dangerously-skip-permissions`, `--mode`, `--help`/`-h`, atau `--version`/`-v` sudah diberikan sebelum `--`.
+- **Sinkronisasi Katalog Model Keyless Provider**:
+  - Katalog provider tanpa login (`kilo-free`, `llm7`, `opencode`, `ovhcloud`) kini disinkronkan secara dinamis melalui `modelSync` / `modelImport` dan UI detail provider.
+
+### Perbaikan
+
+- **Antigravity ACP `/usage` Fallback & Quota Table Parser**: menambahkan fallback pembacaan `/usage` dan parser tabel kuota Antigravity ACP.
+- **Corrective Retry ACP**: mempertahankan request terbaru pada corrective retry untuk parsing tool-call/prompt transcript Antigravity ACP.
+- **Network Defaults**: mengutamakan resolusi DNS `ipv4first` dan menurunkan timeout Happy Eyeballs (`autoSelectFamilyAttemptTimeout`) ke `300ms`.
+
 ## [2.3.0] - 2026-11-30
 
 Zenith Router v2.3.0 menghadirkan integrasi Antigravity ACP v1.5.18 Engine, provider Kiro AI (AWS Bedrock), 4-Tier Auto-Fallback Cascade cerdas, Token Saver (RTK & Caveman Mode), penyegaran UI Editorial Neobrutalism & 360° Radial Topology, serta manajemen Proxy Pools & Cloudflare WARP Lanes.

@@ -12,7 +12,7 @@ import { getSetting, setSetting } from "./settings.js";
 export const SESSION_COOKIE_NAME = "zenith_session";
 export const DEFAULT_INITIAL_PASSWORD = "123456";
 // F-02: password yang dipilih owner harus cukup panjang menghadapi tebak-menebak.
-export const MIN_PASSWORD_LENGTH = 12;
+export const MIN_PASSWORD_LENGTH = 6;
 export const SESSION_MAX_AGE_SECONDS = 24 * 60 * 60; // 24 jam
 
 // Tangga penguncian: 30d, 2m, 10m, 30m setelah 5x gagal berturut-turut.

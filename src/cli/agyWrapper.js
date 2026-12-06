@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { spawn as nodeSpawn } from "node:child_process";
 import { initDb } from "../db/index.js";
@@ -56,10 +56,50 @@ export function buildAgyWrapperEnv(account, { env = process.env, realHome = env.
   for (const [key, value] of Object.entries(hostPaths)) {
     if (env[key] === undefined && (key !== "GIT_CONFIG_GLOBAL" || exists(value))) result[key] = value;
   }
-  for (const key of ["SSH_AUTH_SOCK", "PATH", "TERM", "LANG", "LC_ALL", "XDG_RUNTIME_DIR"]) {
+  for (const key of ["SSH_AUTH_SOCK", "PATH", "TERM", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "AGENT_MEMORY_VAULT"]) {
     if (env[key] !== undefined) result[key] = env[key];
   }
+  if (result.AGENT_MEMORY_VAULT === undefined && realHome) {
+    for (const rel of [
+      path.join(".local", "share", "agent-memory", "agent-memory", "brain"),
+      path.join(".local", "share", "agent-memory", "AGENT-MEMORY", "pi-memory"),
+    ]) {
+      const cand = path.join(realHome, rel);
+      if (exists(cand)) { result.AGENT_MEMORY_VAULT = cand; break; }
+    }
+  }
   return result;
+}
+
+function linkIfMissingOrSymlink(source, target) {
+  if (!existsSync(source)) return;
+  try {
+    const st = lstatSync(target);
+    if (st.isSymbolicLink()) {
+      if (readlinkSync(target) === source) return;
+      unlinkSync(target);
+    } else {
+      return;
+    }
+  } catch {
+    // target does not exist yet
+  }
+  mkdirSync(path.dirname(target), { recursive: true });
+  symlinkSync(source, target);
+}
+
+export function syncAgyGlobalConfig(isolatedHome, realHome) {
+  if (!isolatedHome || !realHome || isolatedHome === realHome) return;
+  if (!existsSync(isolatedHome) || !existsSync(realHome)) return;
+  const links = [
+    [path.join(realHome, ".gemini", "config", "skills"), path.join(isolatedHome, ".gemini", "config", "skills")],
+    [path.join(realHome, ".gemini", "config", "hooks.json"), path.join(isolatedHome, ".gemini", "config", "hooks.json")],
+    [path.join(realHome, ".gemini", "config", "AGENTS.md"), path.join(isolatedHome, ".gemini", "config", "AGENTS.md")],
+    [path.join(realHome, ".agents"), path.join(isolatedHome, ".agents")],
+  ];
+  for (const [src, dst] of links) {
+    try { linkIfMissingOrSymlink(src, dst); } catch {}
+  }
 }
 
 function spawnAndWait(binary, args, options, spawn) {
@@ -144,6 +184,7 @@ export async function runAgyWrapper(argv = [], deps = {}) {
     const status = (deps.getStatus || getAntigravityAcpProfileStatus)(account.id);
     if (status === "suspended") { logError(`Antigravity account '${account.name}' is suspended. Use Google's official appeal path or choose another account.`); return 1; }
     const env = (deps.buildEnv || buildAgyWrapperEnv)(account, deps.envOptions || {});
+    (deps.syncGlobalConfig || syncAgyGlobalConfig)(env.HOME, deps.envOptions?.realHome || process.env.HOME);
     const childArgs = buildAgyChildArgs(parsed.passthroughArgs);
     const result = await (deps.runChild || ((...args) => spawnAndWait(...args, deps.spawn || nodeSpawn)))(binary, childArgs, { stdio: "inherit", cwd: process.cwd(), env });
     return Number.isInteger(result) ? result : 1;

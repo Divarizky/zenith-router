@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D22.13.0-brightgreen.svg" alt="Node.js version"></a>
-  <a href="package.json"><img src="https://img.shields.io/badge/version-2.3.0-blue.svg" alt="Version"></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/version-2.4.0-blue.svg" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-purple.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/architecture-zero--telemetry-success.svg" alt="Zero Telemetry">
   <img src="https://img.shields.io/badge/storage-node%3Asqlite-orange.svg" alt="Embedded SQLite">
@@ -194,7 +194,7 @@ Yang sudah dibuktikan adalah payload: effort yang dikenal sampai ke `reasoning.e
 ### Sinkronisasi Katalog No-Auth
 * **Level Thinking XHigh:** Mendukung varian model dengan level thinking `xhigh` (suffix `xhigh` dan label `(XHigh)`).
 * **Prefix Cache Tracer:** Trace diagnostik sidik jari prefix prompt opt-in melalui env `ZENITH_CACHE_TRACE=1`.
-* **Sinkronisasi Katalog No-Auth:** Katalog provider publik (`kilo-free`, `llm7`, `ovhcloud`) disinkronkan secara live; model bawaan yang dihentikan upstream otomatis dipensiunkan (`retired_models`) dengan perlindungan alias bawaan (`builtinAliases`).
+* **Sinkronisasi Katalog No-Auth:** Katalog provider publik/keyless (`kilo-free`, `llm7`, `opencode`, `ovhcloud`) disinkronkan secara live; model bawaan yang dihentikan upstream otomatis dipensiunkan (`retired_models`) dengan perlindungan alias bawaan (`builtinAliases`).
 * **Batas Lock Kuota per Model:** Menerapkan pembatasan (*cap*) lock concurrency per-model agar akun yang kehabisan kuota cepat kembali dapat dirutekan setelah masa cooldown selesai.
 
 ### Provider Nous Research (Hermes)
@@ -206,11 +206,12 @@ Yang sudah dibuktikan adalah payload: effort yang dikenal sampai ke `reasoning.e
 
 ### Provider Antigravity ACP (agy)
 
-Gunakan wrapper lokal `agy-zenith` untuk menjalankan Agy dengan autentikasi akun Zenith yang terisolasi. Alternatifnya `zenith agy`; OpenAI Bridge tetap aktif terpisah.
+Gunakan wrapper lokal `agy-zenith` untuk menjalankan Agy dengan autentikasi akun Zenith yang terisolasi. Alternatifnya `zenith agy`; OpenAI Bridge tetap aktif terpisah. Secara default `agy-zenith` menyuntikkan `--dangerously-skip-permissions` (kecuali `--dangerously-skip-permissions`, `--mode`, `--help`/`-h`, atau `--version`/`-v` sudah diberikan sebelum `--`).
 
 ```sh
 agy-zenith -p "..."
-agy-zenith --account <id> -p "..."
+agy-zenith --1 -p "..."              # pilih akun berdasarkan nomor urut dari --list-accounts
+agy-zenith --account <id|email|name> -p "..."
 agy-zenith --list-accounts
 ```
 * **Autentikasi Headless ACP Worker:** Menghubungkan akun Google Antigravity melalui proses background worker `agy acp` terisolasi dengan manajemen lifecycle session otomatis.

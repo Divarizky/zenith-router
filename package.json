@@ -1,6 +1,6 @@
 {
   "name": "zenith-router",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Ultra-lightweight personal AI gateway for coding agents, built on Hono and node:sqlite",
   "type": "module",
   "main": "src/index.js",

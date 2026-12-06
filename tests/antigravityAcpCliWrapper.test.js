@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { parseAgyWrapperArgs, resolveAgyWrapperAccount, buildAgyWrapperEnv, buildAgyChildArgs, runAgyWrapper } from "../src/cli/agyWrapper.js";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { parseAgyWrapperArgs, resolveAgyWrapperAccount, buildAgyWrapperEnv, buildAgyChildArgs, syncAgyGlobalConfig, runAgyWrapper } from "../src/cli/agyWrapper.js";
 
 const a = { id: "a".repeat(32), name: "Personal", email: "me@example.com", enabled: true };
 const b = { id: "b".repeat(32), name: "Work", email: "work@example.com", enabled: true };
@@ -99,6 +103,28 @@ test("builds isolated auth environment and preserves host tools and caller overr
   assert.equal(env.PATH, "/bin");
 });
 
+test("syncs global skills, hooks.json, AGENTS.md, and .agents into isolated ACP home", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "agy-sync-"));
+  try {
+    const realHome = path.join(tmp, "real");
+    const isoHome = path.join(tmp, "iso");
+    mkdirSync(path.join(realHome, ".gemini", "config", "skills"), { recursive: true });
+    mkdirSync(path.join(realHome, ".agents", "skills"), { recursive: true });
+    mkdirSync(isoHome, { recursive: true });
+    writeFileSync(path.join(realHome, ".gemini", "config", "hooks.json"), "{}");
+    writeFileSync(path.join(realHome, ".gemini", "config", "AGENTS.md"), "# Rules");
+
+    syncAgyGlobalConfig(isoHome, realHome);
+
+    assert.equal(readlinkSync(path.join(isoHome, ".gemini", "config", "skills")), path.join(realHome, ".gemini", "config", "skills"));
+    assert.equal(readlinkSync(path.join(isoHome, ".gemini", "config", "hooks.json")), path.join(realHome, ".gemini", "config", "hooks.json"));
+    assert.equal(readlinkSync(path.join(isoHome, ".gemini", "config", "AGENTS.md")), path.join(realHome, ".gemini", "config", "AGENTS.md"));
+    assert.equal(readlinkSync(path.join(isoHome, ".agents")), path.join(realHome, ".agents"));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("passes native arguments with default --dangerously-skip-permissions and spawn options, returning child exit code", async () => {
   const { deps, writes } = fixture();
   const result = await runAgyWrapper(["-p", "hello", "--model", "gemini", "--output-format", "json"], deps);
@@ -154,4 +180,21 @@ test("native runner translates signal exits to conventional codes", async () => 
     return child;
   };
   assert.equal(await runAgyWrapper([], deps), 143);
+});
+
+test("CLI entrypoints disable ExperimentalWarning in shebang and emit no SQLite ExperimentalWarning on stderr", () => {
+  const rootDir = path.resolve(import.meta.dirname, "..");
+  for (const rel of ["bin/agy-zenith.js", "bin/zenith.js"]) {
+    const firstLine = readFileSync(path.join(rootDir, rel), "utf8").split("\n", 1)[0];
+    assert.equal(firstLine, "#!/usr/bin/env -S node --disable-warning=ExperimentalWarning");
+  }
+
+  for (const [entry, args] of [
+    ["bin/agy-zenith.js", ["--list-accounts"]],
+    ["bin/zenith.js", ["agy", "--list-accounts"]],
+  ]) {
+    const res = spawnSync(path.join(rootDir, entry), args, { encoding: "utf8" });
+    assert.equal(res.status, 0);
+    assert.doesNotMatch(res.stderr || "", /ExperimentalWarning/);
+  }
 });

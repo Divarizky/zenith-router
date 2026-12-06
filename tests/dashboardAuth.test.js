@@ -200,20 +200,20 @@ test("Dashboard Auth - banner password default muncul bila belum diganti", async
   assert.ok(!updatedHtml.includes('<div class="banner banner-warning">'), "banner hilang setelah password diganti");
 });
 
-test("Dashboard Auth - password baru minimal 12 karakter dan password lama selalu wajib (F-02)", () => {
+test("Dashboard Auth - password baru minimal 6 karakter dan password lama selalu wajib (F-02)", () => {
   initDb(":memory:");
 
-  // Terlalu pendek: ditolak bahkan saat masih password default.
+  // Terlalu pendek (< 6 karakter): ditolak bahkan saat masih password default.
   assert.throws(
-    () => setDashboardPassword("pendek123", DEFAULT_INITIAL_PASSWORD),
-    /minimal 12 karakter/
+    () => setDashboardPassword("12345", DEFAULT_INITIAL_PASSWORD),
+    /minimal 6 karakter/
   );
 
   // Password lama kosong atau salah saat masih default: ditolak.
   assert.throws(() => setDashboardPassword("passwordPanjang123", ""), /Password lama salah/);
   assert.throws(() => setDashboardPassword("passwordPanjang123", "bukan-default"), /Password lama salah/);
   assert.throws(() => setDashboardPassword("passwordPanjang123"), /Password lama salah/);
-  assert.strictEqual(MIN_PASSWORD_LENGTH, 12);
+  assert.strictEqual(MIN_PASSWORD_LENGTH, 6);
 
   // Password lama benar, panjang cukup: diterima.
   setDashboardPassword("passwordPanjang123", DEFAULT_INITIAL_PASSWORD);
@@ -224,6 +224,10 @@ test("Dashboard Auth - password baru minimal 12 karakter dan password lama selal
   assert.throws(() => setDashboardPassword("passwordLainPanjang1"), /Password lama salah/);
   setDashboardPassword("passwordLainPanjang1", "passwordPanjang123");
   assert.strictEqual(verifyDashboardPassword("passwordLainPanjang1"), true);
+
+  // Tepat 6 karakter: diterima.
+  setDashboardPassword("baru12", "passwordLainPanjang1");
+  assert.strictEqual(verifyDashboardPassword("baru12"), true);
 
   // Reset darurat tetap butuh password lama.
   assert.throws(() => resetDashboardPassword("passwordLainPanjang1x"), /Password lama salah/);

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 // Memory optimization: cap V8 heap for low-memory footprint (< 100 MB RSS)
 if (!process.env.NODE_OPTIONS || !process.env.NODE_OPTIONS.includes("--max-old-space-size")) {
   process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS || ""} --max-old-space-size=48`.trim();

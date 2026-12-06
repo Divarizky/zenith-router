@@ -60,3 +60,11 @@ Automated tests use fake child processes and offline ACP fixtures only. Before r
 The latest `/usage` snapshot is persisted in settings (`antigravity_acp_quotas`) and shown after a restart. Automatic jobs never send `/usage`; only the buttons above do.
 
 Check Quota is rate-limited in the dashboard to one action per account per 30 seconds.
+
+## Local CLI wrapper (`agy-zenith`)
+
+`agy-zenith` (also available via `zenith agy`) runs the local `agy` binary with an account's isolated `HOME`, `GEMINI_HOME`, and `AGY_ACP_FORCE_FILE_TOKEN_STORAGE=1`, without going through the OpenAI HTTP bridge:
+
+- `agy-zenith --list-accounts` lists configured accounts with 1-based indexes (`1.`, `2.`, ...), active marker (`*`), id, name, email, enabled state, and profile status.
+- Account selection accepts `--<N>` (1-based index from `--list-accounts`, e.g. `--1`) or `--account` / `--zenith-account` (`id`, `email`, or `name`). When omitted, the active account is used.
+- `--dangerously-skip-permissions` is injected by default before passthrough arguments unless `--dangerously-skip-permissions`, `--mode`, `--help`/`-h`, or `--version`/`-v` is already present before `--`.

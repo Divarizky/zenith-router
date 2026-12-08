@@ -13,10 +13,10 @@ export const LAYOUT_COMPONENT_CSS = `    /* ===== Kartu & grid ===== */
     .section-head h3 svg { vertical-align: -2px; color: var(--text-muted); margin-right: 0.3rem; }
     .empty { text-align: center; padding: 2.5rem 1rem; color: var(--text-muted); }
     .empty .big { font-size: 1rem; color: var(--text); margin-bottom: 0.25rem; font-weight: 800; }
-    .banner { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.7rem 0.9rem; border-radius: var(--radius); border: var(--bw) solid var(--line); border-left-width: 6px; font-size: 0.85rem; margin-bottom: 1.25rem; background: var(--surface); color: var(--text); box-shadow: var(--hard-sm); }
+    .banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; padding: 0.7rem 0.9rem; border-radius: var(--radius); border: var(--bw) solid var(--line); border-left-width: 6px; font-size: 0.85rem; margin-bottom: 1.25rem; background: var(--surface); color: var(--text); box-shadow: var(--hard-sm); }
     .banner-warning { border-left-color: var(--warning); }
     .banner strong { font-weight: 800; }
-    .notice { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.65rem 0.9rem; border-radius: var(--radius); font-size: 0.85rem; margin-bottom: 1.25rem; border: var(--bw) solid var(--line); background: var(--surface); color: var(--text); box-shadow: var(--hard-sm); }
+    .notice { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; padding: 0.65rem 0.9rem; border-radius: var(--radius); font-size: 0.85rem; margin-bottom: 1.25rem; border: var(--bw) solid var(--line); background: var(--surface); color: var(--text); box-shadow: var(--hard-sm); }
     .notice-ok { border-left: 6px solid var(--success); }
     .notice-error { border-left: 6px solid var(--danger); }
     .notice-close { background: none; border: none; color: inherit; font-size: 1.15rem; line-height: 1; cursor: pointer; padding: 0 0.25rem; opacity: 0.7; }

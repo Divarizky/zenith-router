@@ -22,6 +22,7 @@ export const comboStyles = `    <style>
           width: 100%;
           flex: 1 1 auto;
         }
+        .combo-master-list { max-height: none; overflow-y: visible; padding-right: 0; }
       }
       .combos-detail-pane {
         flex: 1;
@@ -296,7 +297,7 @@ export const comboStyles = `    <style>
         margin: 0;
       }
       #model-picker-modal {
-        z-index: 100;
+        z-index: 1050;
       }
       .btn-xs {
         padding: 0.15rem 0.4rem;
@@ -320,6 +321,14 @@ export const comboStyles = `    <style>
       .combo-card-details { margin-top: 0.9rem; padding-top: 0.6rem; border-top: 1px solid var(--border-subtle); }
       .combo-rename-form { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; flex-wrap: wrap; }
       .combo-rename-form input[type="text"] { flex: 1; min-width: 12rem; max-width: 20rem; }
+      @media (max-width: 640px) {
+        .combo-card-row { flex-direction: column; gap: 0.35rem; }
+        .combo-card-label { width: auto; padding-top: 0; }
+        .combo-rename-form input[type="text"] { max-width: 100%; width: 100%; }
+      }
+      @media (max-width: 900px) {
+        input, select, textarea, .combo-search-box input[type="search"], .combo-chain-search { font-size: 16px; }
+      }
       .combo-edit-chain { margin-top: 0.5rem; }
       .combo-chain-editor > .btn { margin-bottom: 0.4rem; }
       .combo-selected { list-style: none; margin: 0.5rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.35rem; }

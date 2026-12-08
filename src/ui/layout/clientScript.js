@@ -102,6 +102,10 @@ export const LAYOUT_CLIENT_SCRIPT = `
     if (sidebarBackdrop) {
       sidebarBackdrop.addEventListener('click', closeNav);
     }
+    document.addEventListener('click', function(e) {
+      var navLink = e.target.closest ? e.target.closest('.nav-link') : null;
+      if (navLink && window.matchMedia && window.matchMedia('(max-width: 900px)').matches) closeNav();
+    });
     document.addEventListener('keydown', function(e) {
       if (e.key === 'Escape' && document.body.classList.contains('nav-open')) closeNav();
     });

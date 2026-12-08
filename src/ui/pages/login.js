@@ -63,7 +63,7 @@ export function renderDashboardLoginPage({
 <html lang="${escapeHtml(currentLang)}">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <link rel="icon" type="image/png" href="/logo.png">
   <script>
     // Terapkan tema tersimpan sebelum body dilukis, sama seperti dashboard.
@@ -144,6 +144,9 @@ export function renderDashboardLoginPage({
     .foot {
       margin-top: 1.1rem; padding-top: 0.9rem; border-top: 1px solid var(--border-subtle);
       font-size: var(--text-xs); color: var(--text-subtle); text-align: center;
+    }
+    @media (max-width: 900px) {
+      input, select, textarea, input[type="password"] { font-size: 1rem; }
     }
   </style>
 </head>

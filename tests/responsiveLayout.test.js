@@ -19,12 +19,21 @@ test("responsive layout: shell has drawer toggle, backdrop, and responsive token
   assert.match(html, /--content-max:\s*1720px;/);
 
   // 3. Aturan responsif media queries
-  assert.match(html, /@media \(max-width: 768px\)\s*\{[\s\S]*?\.sidebar-toggle\s*\{\s*display:\s*flex;\s*\}/);
-  assert.match(html, /@media \(max-width: 768px\)\s*\{[\s\S]*?\.sidebar\s*\{[\s\S]*?transform:\s*translateX\(-100%\);/);
+  assert.match(html, /@media \(max-width: 900px\)\s*\{[\s\S]*?\.sidebar-toggle\s*\{\s*display:\s*flex;\s*\}/);
+  assert.match(html, /@media \(max-width: 900px\)\s*\{[\s\S]*?\.sidebar\s*\{[\s\S]*?transform:\s*translateX\(-100%\);/);
   assert.match(html, /body\.nav-open \.sidebar\s*\{\s*transform:\s*translateX\(0\);/);
   assert.match(html, /@media \(max-width: 640px\)/);
   assert.match(html, /@media \(max-width: 480px\)/);
   assert.match(html, /@media \(max-width: 380px\)/);
+  assert.match(html, /\.sidebar\s*\{[\s\S]*?z-index:\s*90;/);
+  assert.match(html, /\.sidebar-backdrop\s*\{[\s\S]*?z-index:\s*80;/);
+  assert.match(html, /\.main-header\s*\{[\s\S]*?z-index:\s*40;/);
+  assert.match(html, /\.modal-backdrop\s*\{[\s\S]*?z-index:\s*1000;/);
+  assert.doesNotMatch(html, /@media \(max-width: 380px\)[\s\S]*?\.nav-link span\s*\{\s*display:\s*none;/);
+  assert.match(html, /viewport-fit=cover/);
+  assert.match(html, /env\(safe-area-inset-/);
+  assert.match(html, /@media \(max-width: 900px\)[\s\S]*?input[^}]*font-size:\s*16px/);
+  assert.match(html, /@media \(max-width: 480px\)[\s\S]*?\.zr-toast\s*\{[^}]*max-width:\s*none;/);
 });
 
 test("responsive layout: tables and topology maintain horizontal scroll on mobile", async () => {
@@ -47,12 +56,15 @@ test("responsive layout: combos pane adapts from clamp to 100% on narrow width",
 
   assert.match(combosHtml, /\.combos-master-pane\s*\{[\s\S]*?clamp\(240px,\s*26vw,\s*340px\)/);
   assert.match(combosHtml, /@media \(max-width: 1080px\)\s*\{[\s\S]*?\.combos-master-pane\s*\{[\s\S]*?width:\s*100%;/);
+  assert.match(combosHtml, /\.combo-master-list\s*\{\s*max-height:\s*none;\s*overflow-y:\s*visible;\s*padding-right:\s*0;/);
+  assert.match(combosHtml, /#model-picker-modal\s*\{\s*z-index:\s*1050;/);
 });
 
 test("responsive layout: script closes drawer on ESC and backdrop click", () => {
   const html = renderLayout({ title: "Test", content: "<div>hello</div>" });
   assert.match(html, /document\.body\.classList\.remove\('nav-open'\)/);
   assert.match(html, /sidebarBackdrop\.addEventListener\('click',\s*closeNav\)/);
+  assert.match(html, /navLink.*matchMedia.*max-width: 900px/);
 });
 
 test("responsive layout: sidebar logout button text is protected against clipping", () => {

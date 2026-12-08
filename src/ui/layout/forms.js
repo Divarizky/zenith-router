@@ -266,6 +266,15 @@ export const LAYOUT_FORM_CSS = `    /* ===== Tombol ===== */
       display: inline-flex;
       align-items: center;
     }
+    @media (max-width: 900px) {
+      input, select, textarea, .field input, .input-select,
+      .combo-search-box input[type="search"], .combo-chain-search, #log-filter,
+      .accounts-table input, .accounts-table select, #log-filter { font-size: 16px !important; }
+      .accounts-table td.actions .btn,
+      .accounts-table .account-proxy-form .btn,
+      .accounts-table .account-session-form .btn,
+      .accounts-table input, .accounts-table select { min-height: var(--touch-min); }
+    }
 
     /* ===== Settings ===== */
     .setting-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 1.5rem; padding: 1.1rem 0; border-bottom: var(--bw) solid var(--border-subtle); }
@@ -277,7 +286,7 @@ export const LAYOUT_FORM_CSS = `    /* ===== Tombol ===== */
     .setting-note { font-size: 0.8rem; margin-top: 0.25rem; }
     .setting-note-warning { color: var(--text); border-left: var(--bw-thick) solid var(--warning); padding-left: 0.5rem; }
     .setting-note-danger { color: var(--text); border-left: var(--bw-thick) solid var(--danger); padding-left: 0.5rem; }
-    .settings-actions { position: sticky; bottom: 0.75rem; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; padding: 0.7rem 0.9rem; background: var(--surface); border: var(--bw) solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--hard); }
+    .settings-actions { position: sticky; bottom: calc(0.75rem + env(safe-area-inset-bottom)); z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; padding: 0.7rem 0.9rem; background: var(--surface); border: var(--bw) solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--hard); }
     .switch { position: relative; display: inline-block; width: 44px; height: 26px; flex-shrink: 0; cursor: pointer; }
     .switch input { opacity: 0; width: 0; height: 0; position: absolute; }
     .slider { position: absolute; inset: 0; background: var(--surface-2); border-radius: var(--radius); cursor: pointer; border: var(--bw) solid var(--line); }
@@ -288,7 +297,7 @@ export const LAYOUT_FORM_CSS = `    /* ===== Tombol ===== */
     .switch input:focus-visible + .slider { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
 
     /* ===== Modal ===== */
-    .modal-backdrop { position: fixed; inset: 0; background: rgba(10, 10, 10, 0.55); display: none; align-items: center; justify-content: center; z-index: 50; padding: 1rem; overflow-y: auto; }
+    .modal-backdrop { position: fixed; inset: 0; padding: calc(1rem + env(safe-area-inset-top)) calc(1rem + env(safe-area-inset-right)) calc(1rem + env(safe-area-inset-bottom)) calc(1rem + env(safe-area-inset-left)); background: rgba(10, 10, 10, 0.55); display: none; align-items: center; justify-content: center; z-index: 1000; overflow-y: auto;
     .modal-backdrop.open { display: flex; }
     .modal { background: var(--surface); border: var(--bw-thick) solid var(--line); border-radius: var(--radius-lg); padding: 1.5rem; width: 100%; max-width: 480px; box-shadow: var(--hard-lg); max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow-y: auto; overscroll-behavior: contain; }
     .modal h3 { margin-bottom: 1rem; }

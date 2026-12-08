@@ -1,5 +1,5 @@
 export const LAYOUT_PANEL_CSS = `    /* Dialog konfirmasi bersama: menggantikan confirm() bawaan browser. */
-    .zr-confirm-backdrop { position: fixed; inset: 0; background: rgba(10, 10, 10, 0.55); display: none; align-items: center; justify-content: center; z-index: 1300; padding: 1rem; }
+    .zr-confirm-backdrop { position: fixed; inset: 0; padding: calc(1rem + env(safe-area-inset-top)) calc(1rem + env(safe-area-inset-right)) calc(1rem + env(safe-area-inset-bottom)) calc(1rem + env(safe-area-inset-left)); background: rgba(10, 10, 10, 0.55); display: none; align-items: center; justify-content: center; z-index: 1300; }
     .zr-confirm-backdrop.open { display: flex; }
     .zr-confirm { background: var(--surface); color: var(--text); border: var(--bw-thick) solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--hard-lg); padding: 1.5rem; width: 100%; max-width: 440px; }
     .zr-confirm h3 { font-size: 1rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.75rem; }
@@ -226,23 +226,24 @@ export const LAYOUT_PANEL_CSS = `    /* Dialog konfirmasi bersama: menggantikan 
       .btn-sm { padding: 0.5rem 0.9rem; }
       .setting-stack { width: 100%; }
     }
-    @media (max-width: 768px) {
+    @media (max-width: 900px) {
       .app-shell { flex-direction: column; }
-      .main-content { overflow: visible; }
+      .main-content { overflow-y: visible; overflow-x: clip; }
       body.nav-open { overflow: hidden; }
       body.nav-open .sidebar-backdrop { display: block; }
       .main-header {
-        position: sticky; top: 0; z-index: 60;
+        position: sticky; top: env(safe-area-inset-top); z-index: 40;
         margin: 0 calc(var(--page-pad) * -1) 1rem calc(var(--page-pad) * -1);
-        padding: 0.6rem var(--page-pad);
+        padding: 0.6rem calc(var(--page-pad) + env(safe-area-inset-right)) 0.6rem calc(var(--page-pad) + env(safe-area-inset-left));
       }
       .sidebar-toggle { display: flex; }
       .sidebar {
-        position: fixed; top: 0; left: 0; height: 100vh; height: 100dvh;
+        position: fixed; top: env(safe-area-inset-top); left: env(safe-area-inset-left); bottom: env(safe-area-inset-bottom); height: auto;
         width: var(--sidebar-w); max-width: 85vw;
         transform: translateX(-100%); transition: transform 0.25s ease-out;
         border-right: var(--bw-thick) solid var(--line); border-bottom: none;
-        box-shadow: 4px 0 0 var(--shadow-ink);
+        padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+        box-shadow: 4px 0 0 var(--shadow-ink); z-index: 90;
       }
       body.nav-open .sidebar { transform: translateX(0); }
       .sidebar-nav {
@@ -282,7 +283,6 @@ export const LAYOUT_PANEL_CSS = `    /* Dialog konfirmasi bersama: menggantikan 
       .main { padding: 0 var(--page-pad) 3rem; }
       .card { padding: 1rem; margin-bottom: 1rem; }
       .window-header { flex-wrap: wrap; }
-      .window-controls { order: -1; }
       table { font-size: var(--text-xs); }
       th, td { padding: 0.5rem 0.4rem; }
     }
@@ -291,19 +291,21 @@ export const LAYOUT_PANEL_CSS = `    /* Dialog konfirmasi bersama: menggantikan 
       .brand { gap: 0.4rem; }
       .brand-logo { width: 28px; height: 28px; }
       .brand-text h1 { font-size: 0.8rem; }
-      .nav-link span { display: none; }
-      .nav-link { justify-content: center; padding: 0.5rem; }
+      .nav-link { padding: 0.5rem; }
     }
 
     /* ===== Toast hasil aksi & tombol sibuk ===== */
     .zr-toast {
-      position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 1200;
+      position: fixed; right: 1.25rem; bottom: calc(1.25rem + env(safe-area-inset-bottom)); z-index: 1200;
       max-width: 22rem; padding: 0.75rem 1rem;
       background: var(--surface); color: var(--text);
       border: var(--bw) solid var(--line); border-radius: var(--radius);
       box-shadow: var(--hard); font-size: 0.85rem;
     }
     .zr-toast-error { border-color: var(--danger); }
+    @media (max-width: 480px) {
+      .zr-toast { left: 0.75rem; right: 0.75rem; max-width: none; bottom: calc(0.75rem + env(safe-area-inset-bottom)); }
+    }
     button.is-busy, input.is-busy { position: relative; opacity: 0.7; pointer-events: none; }
     button.is-busy:not(.btn-icon)::after, input.is-busy::after {
       content: ""; width: 0.8em; height: 0.8em; margin-left: 0.5em;

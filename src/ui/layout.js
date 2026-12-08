@@ -23,7 +23,7 @@ export function renderLayout({ title = "Zenith Router", activeTab = "overview", 
 <html lang="${escapeHtml(currentLang)}">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <link rel="icon" type="image/png" href="/logo.png">
   <title>${escapeHtml(title)} &middot; Zenith Router</title>
   <style>

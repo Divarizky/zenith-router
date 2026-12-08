@@ -243,6 +243,10 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
 
   const noticeKey = NOTICE_CODES.has(notice) ? notice : null;
   return `<div class="card channel-strips-card" id="akun">
+    <style>
+      .acp-cli-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card, #27272a); }
+      @media (max-width: 640px) { .acp-cli-row { grid-template-columns: 1fr; } }
+    </style>
     <div class="block-header-strip">
       <div class="block-header-title">AUTH CHANNELS (${accounts.length})</div>
       <div class="block-header-sub">STICKY ACTIVE</div>
@@ -256,13 +260,13 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
       </header>
       <p class="hint" style="margin: 6px 0 10px; color: var(--muted, #71717a);">${escapeHtml(tr("cli_hint"))}</p>
       <div style="display: grid; gap: 6px;">
-        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card, #27272a);">
+        <div class="acp-cli-row">
           <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_interactive"))}</strong><code style="color: var(--text, #f4f4f5); overflow-wrap: anywhere;">agy-zenith</code><span style="color: var(--muted, #71717a); font-size: 11px;">${escapeHtml(tr("cli_note_interactive"))}</span>
         </div>
-        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card, #27272a);">
+        <div class="acp-cli-row">
           <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_headless"))}</strong><code style="color: var(--text, #f4f4f5); overflow-wrap: anywhere;">agy-zenith -p "..."</code><span style="color: var(--muted, #71717a); font-size: 11px;">${escapeHtml(tr("cli_note_headless"))}</span>
         </div>
-        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card, #27272a);">
+        <div class="acp-cli-row">
           <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_status"))}</strong><code style="color: var(--text, #f4f4f5); overflow-wrap: anywhere;">agy-zenith --list-accounts</code><span style="color: var(--muted, #71717a); font-size: 11px;">${escapeHtml(tr("cli_note_status"))}</span>
         </div>
       </div>

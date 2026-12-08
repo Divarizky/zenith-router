@@ -7,6 +7,7 @@ export const LAYOUT_FOUNDATION_CSS = `    [data-theme="dark"] .btn-pink,
     [data-theme="dark"] .btn-danger:hover { color: #ffffff; }
     [data-theme="dark"] ::selection { color: #ffffff; }
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { -webkit-text-size-adjust: 100%; }
     body {
       font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       background-color: var(--bg);
@@ -17,7 +18,10 @@ export const LAYOUT_FOUNDATION_CSS = `    [data-theme="dark"] .btn-pink,
       font-size: var(--text-base);
       line-height: var(--leading);
       min-height: 100vh;
+      min-height: 100dvh;
+      -webkit-tap-highlight-color: transparent;
     }
+    button, a, input, select, textarea, summary, label { touch-action: manipulation; }
     a { color: inherit; }
     code, kbd, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
     ::selection { background: var(--accent); color: #ffffff; }
@@ -44,6 +48,7 @@ export const LAYOUT_FOUNDATION_CSS = `    [data-theme="dark"] .btn-pink,
       min-height: 100dvh;
       width: 100%;
       background: var(--bg);
+      overflow-x: clip;
     }
     .sidebar {
       width: var(--sidebar-w);
@@ -252,6 +257,7 @@ export const LAYOUT_FOUNDATION_CSS = `    [data-theme="dark"] .btn-pink,
       flex-direction: column;
       background: var(--bg);
       overflow-y: auto;
+      overflow-x: clip;
     }
     .main-header {
       background: var(--surface);
@@ -332,7 +338,7 @@ export const LAYOUT_FOUNDATION_CSS = `    [data-theme="dark"] .btn-pink,
       display: none;
       position: fixed;
       inset: 0;
-      z-index: 45;
+      z-index: 80;
       background: rgba(10, 10, 10, 0.55);
       border: none;
       padding: 0;

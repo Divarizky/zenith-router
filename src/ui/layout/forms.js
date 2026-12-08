@@ -297,7 +297,7 @@ export const LAYOUT_FORM_CSS = `    /* ===== Tombol ===== */
     .switch input:focus-visible + .slider { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
 
     /* ===== Modal ===== */
-    .modal-backdrop { position: fixed; inset: 0; padding: calc(1rem + env(safe-area-inset-top)) calc(1rem + env(safe-area-inset-right)) calc(1rem + env(safe-area-inset-bottom)) calc(1rem + env(safe-area-inset-left)); background: rgba(10, 10, 10, 0.55); display: none; align-items: center; justify-content: center; z-index: 1000; overflow-y: auto;
+    .modal-backdrop { position: fixed; inset: 0; padding: calc(1rem + env(safe-area-inset-top)) calc(1rem + env(safe-area-inset-right)) calc(1rem + env(safe-area-inset-bottom)) calc(1rem + env(safe-area-inset-left)); background: rgba(10, 10, 10, 0.55); display: none; align-items: center; justify-content: center; z-index: 1000; overflow-y: auto; }
     .modal-backdrop.open { display: flex; }
     .modal { background: var(--surface); border: var(--bw-thick) solid var(--line); border-radius: var(--radius-lg); padding: 1.5rem; width: 100%; max-width: 480px; box-shadow: var(--hard-lg); max-height: calc(100vh - 2rem); max-height: calc(100dvh - 2rem); overflow-y: auto; overscroll-behavior: contain; }
     .modal h3 { margin-bottom: 1rem; }

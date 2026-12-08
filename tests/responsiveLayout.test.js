@@ -77,3 +77,17 @@ test("responsive layout: sidebar logout button text is protected against clippin
   const htmlEn = renderLayout({ title: "Test EN", content: "", lang: "en" });
   assert.match(htmlEn, />Log out<\/button>/);
 });
+
+test("responsive layout: rendered CSS has balanced curly braces", () => {
+  const html = renderLayout({ title: "CSS Check", content: "<div>ok</div>" });
+  const styleMatch = html.match(/<style>([\s\S]*?)<\/style>/);
+  assert.ok(styleMatch, "rendered layout should contain a <style> block");
+  const css = styleMatch[1];
+  let depth = 0;
+  for (const ch of css) {
+    if (ch === "{") depth++;
+    else if (ch === "}") depth--;
+    assert.ok(depth >= 0, "CSS should not have unmatched closing brace");
+  }
+  assert.equal(depth, 0, "CSS should have balanced opening and closing braces");
+});

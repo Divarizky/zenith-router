@@ -379,6 +379,53 @@ export function openaiToKiroRequest(body, targetModel, profileArn = "") {
 }
 
 /**
+ * Buffer leading assistant text just enough to strip the synthetic `[tool call]`
+ * placeholder when the model mimics it from conversation history, without
+ * altering normal prose or mid-sentence occurrences.
+ */
+function createLeadingMarkerFilter(marker = TOOL_ONLY_ASSISTANT_CONTENT) {
+  let buffer = "";
+  let settled = false;
+
+  const isExactMarkerOnly = (text) => text.trim() === marker;
+
+  return {
+    push(chunkText) {
+      if (settled) return chunkText;
+      buffer += chunkText;
+      const trimmedStart = buffer.replace(/^\s+/, "");
+      if (!trimmedStart) return "";
+      if (marker.startsWith(trimmedStart)) return "";
+      if (trimmedStart.startsWith(marker)) {
+        const nextChar = trimmedStart[marker.length];
+        if (/\s/.test(nextChar)) {
+          const rest = trimmedStart.slice(marker.length).replace(/^\s+/, "");
+          buffer = "";
+          settled = true;
+          return rest;
+        }
+      }
+      const out = buffer;
+      buffer = "";
+      settled = true;
+      return out;
+    },
+    flushOnToolUse() {
+      const pending = isExactMarkerOnly(buffer) ? "" : buffer;
+      buffer = "";
+      settled = false;
+      return pending;
+    },
+    flushEnd() {
+      const pending = isExactMarkerOnly(buffer) ? "" : buffer;
+      buffer = "";
+      settled = true;
+      return pending;
+    },
+  };
+}
+
+/**
  * Transform binary AWS EventStream from Kiro into OpenAI SSE chunks
  */
 export function createKiroToOpenAITransformStream(model = "kiro", opts = {}) {
@@ -387,9 +434,28 @@ export function createKiroToOpenAITransformStream(model = "kiro", opts = {}) {
   const responseId = `chatcmpl-${randomUUID().replace(/-/g, "").slice(0, 24)}`;
   const created = Math.floor(Date.now() / 1000);
   const nameMap = opts?.nameMap instanceof Map ? opts.nameMap : null;
+  const markerFilter = createLeadingMarkerFilter();
 
   let currentToolIndex = 0;
   const toolCallById = new Map();
+
+  const enqueueContent = (controller, text) => {
+    if (!text) return;
+    const openAIChunk = {
+      id: responseId,
+      object: "chat.completion.chunk",
+      created,
+      model,
+      choices: [
+        {
+          index: 0,
+          delta: { content: text },
+          finish_reason: null,
+        },
+      ],
+    };
+    controller.enqueue(textEncoder.encode(`data: ${JSON.stringify(openAIChunk)}\n\n`));
+  };
 
   return new TransformStream({
     transform(chunk, controller) {
@@ -416,20 +482,7 @@ export function createKiroToOpenAITransformStream(model = "kiro", opts = {}) {
         const content = payload.assistantResponseEvent?.content
           ?? (ev.eventType === "assistantResponseEvent" ? payload.content : undefined);
         if (typeof content === "string" && content.length > 0) {
-          const openAIChunk = {
-            id: responseId,
-            object: "chat.completion.chunk",
-            created,
-            model,
-            choices: [
-              {
-                index: 0,
-                delta: { content },
-                finish_reason: null,
-              },
-            ],
-          };
-          controller.enqueue(textEncoder.encode(`data: ${JSON.stringify(openAIChunk)}\n\n`));
+          enqueueContent(controller, markerFilter.push(content));
         }
 
         // reasoningContentEvent
@@ -457,6 +510,7 @@ export function createKiroToOpenAITransformStream(model = "kiro", opts = {}) {
         // tool call: the first fragment opens it, later ones append arguments.
         const t = payload.toolUseEvent ?? (ev.eventType === "toolUseEvent" ? payload : null);
         if (t) {
+          enqueueContent(controller, markerFilter.flushOnToolUse());
           const toolCallId = t.toolUseId || `call_${randomUUID().slice(0, 8)}`;
           const rawName = t.name || "";
           const restoredName = nameMap?.get(rawName) || rawName;
@@ -514,6 +568,7 @@ export function createKiroToOpenAITransformStream(model = "kiro", opts = {}) {
       }
     },
     flush(controller) {
+      enqueueContent(controller, markerFilter.flushEnd());
       const finalChunk = {
         id: responseId,
         object: "chat.completion.chunk",

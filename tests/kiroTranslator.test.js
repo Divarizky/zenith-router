@@ -165,3 +165,49 @@ test("openaiToKiroRequest merges currentUserContext.toolResults with trailing to
   assert.deepEqual(ids, ["tc_1", "tc_2"]);
   assert.equal(current.userInputMessageContext.tools.length, 2);
 });
+
+test("Kiro stream strips leaked [tool call] placeholder before tool calls (including split chunks)", async () => {
+  const frames = [
+    encodeEventStreamFrame("assistantResponseEvent", { content: " [tool" }),
+    encodeEventStreamFrame("assistantResponseEvent", { content: " call]\n\n" }),
+    encodeEventStreamFrame("toolUseEvent", { toolUseId: "call_1", name: "bash", input: "{\"cmd\":\"ls\"}" }),
+    encodeEventStreamFrame("assistantResponseEvent", { content: "[tool call]" }),
+    encodeEventStreamFrame("toolUseEvent", { toolUseId: "call_2", name: "bash", input: "{\"cmd\":\"pwd\"}" }),
+  ];
+
+  const events = await runStream(frames, "kiro-test");
+  const textContent = events
+    .map((e) => e.choices?.[0]?.delta?.content || "")
+    .join("");
+  assert.equal(textContent, "");
+
+  const toolCalls = events.flatMap((e) => e.choices?.[0]?.delta?.tool_calls || []);
+  assert.equal(toolCalls.filter((tc) => tc.id).length, 2);
+  assert.equal(events.at(-1).choices[0].finish_reason, "tool_calls");
+});
+
+test("Kiro stream strips leading [tool call] before prose but preserves mid-sentence [tool call] and partial prefixes", async () => {
+  const leadingThenProse = await runStream([
+    encodeEventStreamFrame("assistantResponseEvent", { content: "[tool call]\n\nChecking now." }),
+  ]);
+  assert.equal(
+    leadingThenProse.map((e) => e.choices?.[0]?.delta?.content || "").join(""),
+    "Checking now."
+  );
+
+  const midSentence = await runStream([
+    encodeEventStreamFrame("assistantResponseEvent", { content: "The literal [tool call] token stays." }),
+  ]);
+  assert.equal(
+    midSentence.map((e) => e.choices?.[0]?.delta?.content || "").join(""),
+    "The literal [tool call] token stays."
+  );
+
+  const partialPrefix = await runStream([
+    encodeEventStreamFrame("assistantResponseEvent", { content: "[tool" }),
+  ]);
+  assert.equal(
+    partialPrefix.map((e) => e.choices?.[0]?.delta?.content || "").join(""),
+    "[tool"
+  );
+});

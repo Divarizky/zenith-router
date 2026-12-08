@@ -93,6 +93,7 @@ export function syncAgyGlobalConfig(isolatedHome, realHome) {
   if (!existsSync(isolatedHome) || !existsSync(realHome)) return;
   const links = [
     [path.join(realHome, ".gemini", "config", "skills"), path.join(isolatedHome, ".gemini", "config", "skills")],
+    [path.join(realHome, ".gemini", "config", "plugins"), path.join(isolatedHome, ".gemini", "config", "plugins")],
     [path.join(realHome, ".gemini", "config", "hooks.json"), path.join(isolatedHome, ".gemini", "config", "hooks.json")],
     [path.join(realHome, ".gemini", "config", "AGENTS.md"), path.join(isolatedHome, ".gemini", "config", "AGENTS.md")],
     [path.join(realHome, ".agents"), path.join(isolatedHome, ".agents")],

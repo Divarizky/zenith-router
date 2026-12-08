@@ -18,7 +18,8 @@ export const PROXY_HERO_CSS = `      /* ========================================
         align-items: flex-start;
         gap: 0.5rem;
         min-width: 0;
-        flex: 1 1 320px;
+        flex: 1 1 min(100%, 320px);
+        max-width: 100%;
       }
       .proxy-hero-tag {
         display: inline-block;

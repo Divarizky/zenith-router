@@ -683,6 +683,14 @@ export const PROVIDER_DETAIL_STYLES = `
         border-color: #000000;
         color: #09090b;
       }
+      @media (max-width: 640px) {
+        .proxy-jack-menu {
+          left: auto;
+          right: 0;
+          max-width: calc(100vw - 2rem);
+          min-width: min(260px, calc(100vw - 2rem));
+        }
+      }
       .proxy-jack-menu-title {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         font-size: 11px;
@@ -1110,6 +1118,9 @@ export const PROVIDER_DETAIL_STYLES = `
         grid-template-columns: minmax(0, 1fr) auto auto;
         gap: 12px;
         align-items: center;
+      }
+      @media (max-width: 640px) {
+        #acp-workers .acp-worker-row { grid-template-columns: 1fr; align-items: stretch; }
       }
       #acp-workers .acp-worker-input {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace !important;

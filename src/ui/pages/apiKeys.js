@@ -78,7 +78,7 @@ export function renderApiKeysPage(port = 20120, newKey = null, query = {}, lang 
     </div>
 
     <div class="card" style="margin-bottom: 1.5rem;">
-      <div style="display: flex; justify-content: space-between; align-items: center;">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
         <div><span class="duct-tape">LOCAL ACCESS TOKENS</span><h3 style="margin: .4rem 0 0;">Keys (${keys.length})</h3></div>
         <button class="btn btn-lime" onclick="openModal('create-key-modal')">${escapeHtml(t("api_keys.btn_create", {}, currentLang))}</button>
       </div>
@@ -130,7 +130,7 @@ export function renderApiKeysPage(port = 20120, newKey = null, query = {}, lang 
                   ? `<span class="pill pill-success">Aktif</span>`
                   : `<span class="pill pill-danger">Nonaktif</span>`
               }</td>
-              <td style="display: flex; gap: 0.4rem;">
+              <td><div class="btn-row">
                 <form action="/dashboard/keys/toggle" method="POST">
                   <input type="hidden" name="id" value="${escapeHtml(k.id)}" />
                   <input type="hidden" name="active" value="${k.is_active === 1 ? "false" : "true"}" />
@@ -142,7 +142,7 @@ export function renderApiKeysPage(port = 20120, newKey = null, query = {}, lang 
                   <input type="hidden" name="id" value="${escapeHtml(k.id)}" />
                   <button type="submit" class="btn btn-danger btn-sm">Hapus</button>
                 </form>
-              </td>
+              </div></td>
             </tr>`
             )
             .join("")}

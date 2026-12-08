@@ -232,9 +232,10 @@ export const LAYOUT_PANEL_CSS = `    /* Dialog konfirmasi bersama: menggantikan 
       body.nav-open { overflow: hidden; }
       body.nav-open .sidebar-backdrop { display: block; }
       .main-header {
-        position: sticky; top: env(safe-area-inset-top); z-index: 40;
+        position: sticky; top: 0; z-index: 40;
         margin: 0 calc(var(--page-pad) * -1) 1rem calc(var(--page-pad) * -1);
         padding: 0.6rem calc(var(--page-pad) + env(safe-area-inset-right)) 0.6rem calc(var(--page-pad) + env(safe-area-inset-left));
+        padding-top: calc(0.6rem + env(safe-area-inset-top));
       }
       .sidebar-toggle { display: flex; }
       .sidebar {

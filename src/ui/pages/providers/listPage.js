@@ -109,8 +109,8 @@ export function renderProvidersPage(port = 20120, query = {}, lang = DEFAULT_LAN
   }).join("");
 
   const tabBar = `
-    <div class="page-tabs" style="display: flex; justify-content: space-between; align-items: center;">
-      <div style="display: flex; gap: 8px;">
+    <div class="page-tabs" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
+      <div style="display: flex; gap: 8px; flex-wrap: wrap;">
         <a class="page-tab ${activeTab === "providers" ? "active" : ""}" href="/dashboard/providers">Providers</a>
         <a class="page-tab ${activeTab === "combos" ? "active" : ""}" href="/dashboard/providers?tab=combos">Combos</a>
       </div>

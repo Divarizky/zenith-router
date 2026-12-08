@@ -172,7 +172,7 @@ export const LAYOUT_FORM_CSS = `    /* ===== Tombol ===== */
     input, select, textarea { width: 100%; background: var(--surface); border: var(--bw) solid var(--line); color: var(--text); padding: 0.5rem 0.75rem; border-radius: var(--radius); font-size: 0.88rem; font-family: inherit; }
     input:focus, select:focus, textarea:focus { outline: 3px solid var(--focus-ring); outline-offset: 2px; border-color: var(--line); box-shadow: 3px 3px 0 var(--accent); }
     textarea { resize: vertical; min-height: 120px; line-height: 1.5; }
-    .textarea-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; tab-size: 2; white-space: pre; }
+    .textarea-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; tab-size: 2; white-space: pre; overflow-x: auto; }
     select option { background: var(--surface); color: var(--text); }
     .input-select { width: auto; min-width: 140px; padding: 0.35rem 0.6rem; border-radius: var(--radius); background: var(--surface); color: var(--text); border: var(--bw) solid var(--line); font-size: 0.85rem; }
     .input-password-wrap { position: relative; display: flex; align-items: center; width: 100%; }
@@ -270,6 +270,7 @@ export const LAYOUT_FORM_CSS = `    /* ===== Tombol ===== */
       input, select, textarea, .field input, .input-select,
       .combo-search-box input[type="search"], .combo-chain-search, #log-filter,
       .accounts-table input, .accounts-table select, #log-filter { font-size: 16px !important; }
+      .input-select { width: 100%; min-width: 0; }
       .accounts-table td.actions .btn,
       .accounts-table .account-proxy-form .btn,
       .accounts-table .account-session-form .btn,

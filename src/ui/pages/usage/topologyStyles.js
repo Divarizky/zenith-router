@@ -282,6 +282,13 @@ export const TOPOLOGY_STYLES = `    <style>
         }
       }
 
+      @media (max-width: 420px) {
+        .telemetry-grid { grid-template-columns: 1fr; }
+        .telemetry-cell:nth-child(5) { grid-column: auto; }
+        .telemetry-cell { border-right: none; border-bottom: 1.5px dashed var(--border-subtle); }
+        .telemetry-cell:last-child { border-bottom: none; }
+      }
+
       /* Section 2: Quota Channel Rack */
       .channels-section {
         background: var(--surface);

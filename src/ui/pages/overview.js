@@ -10,6 +10,13 @@ import { escapeHtml } from "../html.js";
 import { getLocalBaseUrl } from "../../security.js";
 import { t, DEFAULT_LANGUAGE } from "../i18n/index.js";
 
+const OVERVIEW_RESPONSIVE_CSS = `
+      @media (max-width: 900px) {
+        #log-filter { width: 100%; min-width: 0; }
+        #console-terminal { height: clamp(240px, 45dvh, 380px); }
+      }
+`;
+
 /**
  * Render Overview Dashboard page with Live Console Logs and Bento HUD
  */
@@ -47,6 +54,7 @@ export function renderOverviewPage(port = 20120, lang = DEFAULT_LANGUAGE) {
   const baseUrl = escapeHtml(getLocalBaseUrl(port));
 
   const content = `
+    <style>${OVERVIEW_RESPONSIVE_CSS}</style>
     <!-- Top Metrics Grid (01, 02, 03, 04) -->
     <div class="grid" style="margin-bottom: 1.5rem;">
       <div class="card stat">
@@ -252,7 +260,7 @@ export function renderOverviewPage(port = 20120, lang = DEFAULT_LANGUAGE) {
             type="text"
             id="log-filter"
             placeholder="${escapeHtml(t("overview.filter_placeholder", {}, currentLang))}"
-            style="width: 140px; max-width: 100%; padding: 0.25rem 0.6rem; font-size: var(--text-xs); border-radius: 0; background: var(--surface); color: var(--text); border: 1.5px solid #000000; box-shadow: 2px 2px 0 #000000;"
+            style="width: 100%; min-width: 0; max-width: 100%; padding: 0.25rem 0.6rem; font-size: var(--text-xs); border-radius: 0; background: var(--surface); color: var(--text); border: 1.5px solid #000000; box-shadow: 2px 2px 0 #000000;"
             oninput="applyLogFilter()"
           />
           <label style="display: inline-flex; align-items: center; gap: 0.35rem; font-size: var(--text-xs); color: #ffffff; font-weight: 800; cursor: pointer; user-select: none;">
@@ -268,7 +276,7 @@ export function renderOverviewPage(port = 20120, lang = DEFAULT_LANGUAGE) {
 
       <div
         id="console-terminal"
-        style="height: 380px; overflow-y: auto; background: #080808; padding: 0.85rem 1rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: var(--text-xs); line-height: 1.5; color: #d4d4d4;"
+        style="height: clamp(240px, 45dvh, 380px); overflow-y: auto; background: #080808; padding: 0.85rem 1rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: var(--text-xs); line-height: 1.5; color: #d4d4d4;"
       >
         <div id="log-entries" style="display: flex; flex-direction: column; gap: 2px;">
           <div class="log-empty" style="color: #a3a3a3; padding: 1rem 0; text-align: center;">Menunggu log aktivitas gateway...</div>

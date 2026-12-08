@@ -4,8 +4,8 @@ export const LAYOUT_COMPONENT_CSS = `    /* ===== Kartu & grid ===== */
     .card .hint { color: var(--text-muted); font-size: var(--text-sm); line-height: var(--leading); }
     .card-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.75rem; flex-wrap: wrap; }
     .card-head h3 { margin-bottom: 0; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
-    .grid-3 { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
+    .grid-3 { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); gap: 1rem; }
     .section { margin-bottom: var(--space-5); }
     .section-head { margin-bottom: 0.75rem; }
     .section-head h3 { font-size: 1rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; }

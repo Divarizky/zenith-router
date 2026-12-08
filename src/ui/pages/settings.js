@@ -147,7 +147,7 @@ export function renderSettingsPage(port = 20120, query = {}, lang = DEFAULT_LANG
             <p class="hint">${currentLang === "en" ? "Web dashboard interface language." : "Bahasa tampilan antarmuka web dashboard."}</p>
           </div>
           <div class="setting-action">
-            <select name="ui_language" class="input-select" style="min-width: 180px;">
+            <select name="ui_language" class="input-select">
               <option value="id" ${selectedLang === "id" ? "selected" : ""}>Bahasa Indonesia</option>
               <option value="en" ${selectedLang === "en" ? "selected" : ""}>English</option>
             </select>
@@ -194,7 +194,7 @@ export function renderSettingsPage(port = 20120, query = {}, lang = DEFAULT_LANG
             <p class="hint">Pindai isi request keluar ke provider eksternal untuk mendeteksi kunci API, token, dan rahasia sensitif.</p>
           </div>
           <div class="setting-action">
-            <select name="dlp_mode" class="input-select" style="min-width: 180px;">
+            <select name="dlp_mode" class="input-select">
               <option value="off" ${dlpMode === "off" ? "selected" : ""}>Nonaktif (Off)</option>
               <option value="redact" ${dlpMode === "redact" ? "selected" : ""}>Sensor (Redact)</option>
               <option value="block" ${dlpMode === "block" ? "selected" : ""}>Blokir (Block)</option>

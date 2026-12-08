@@ -32,7 +32,7 @@ export function renderDlpPage(port = 20120, query = {}, lang = DEFAULT_LANGUAGE)
             <p class="hint">${escapeHtml(t("dlp.mode_hint", {}, currentLang))}</p>
           </div>
           <div class="setting-action">
-            <select name="dlp_mode" class="input-select" style="min-width: 200px;">
+            <select name="dlp_mode" class="input-select">
               <option value="off" ${currentMode === "off" ? "selected" : ""}>${escapeHtml(t("dlp.mode_off", {}, currentLang))}</option>
               <option value="redact" ${currentMode === "redact" ? "selected" : ""}>${escapeHtml(t("dlp.mode_redact", {}, currentLang))}</option>
               <option value="block" ${currentMode === "block" ? "selected" : ""}>${escapeHtml(t("dlp.mode_block", {}, currentLang))}</option>

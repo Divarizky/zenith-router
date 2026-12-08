@@ -93,7 +93,7 @@ export function renderProxyContent(query = {}, lang = DEFAULT_LANGUAGE) {
         <td>
           <form action="/dashboard/providers/proxy-rotation" method="POST" class="editorial-rotation-form" style="display: flex; gap: 0.5rem; align-items: center; margin: 0;">
             <input type="hidden" name="provider" value="${escapeHtml(p.id)}" />
-            <select name="strategy" class="input-select editorial-select" style="min-width: 140px; font-size: 0.85rem; padding: 0.35rem 0.55rem;">
+            <select name="strategy" class="input-select editorial-select" style="font-size: 0.85rem; padding: 0.35rem 0.55rem;">
               <option value="off"${currentStrategy === "off" ? " selected" : ""}>Tidak aktif</option>
               <option value="round_robin"${currentStrategy === "round_robin" ? " selected" : ""}>Bergiliran</option>
               <option value="random"${currentStrategy === "random" ? " selected" : ""}>Acak</option>

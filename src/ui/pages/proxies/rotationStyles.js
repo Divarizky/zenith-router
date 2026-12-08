@@ -191,6 +191,7 @@ export const PROXY_ROTATION_CSS = `      /* Bound Accounts Section */
       }
       .editorial-table-wrap {
         overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
         overscroll-behavior: contain;
       }
       .editorial-table {
@@ -237,6 +238,7 @@ export const PROXY_ROTATION_CSS = `      /* Bound Accounts Section */
       }
       .editorial-rotation-form {
         display: flex;
+        flex-wrap: wrap;
         gap: 0.5rem;
         align-items: center;
         margin: 0;
@@ -250,6 +252,9 @@ export const PROXY_ROTATION_CSS = `      /* Bound Accounts Section */
         color: #000000;
         font-weight: 700;
         box-shadow: 2px 2px 0 #000000;
+      }
+      @media (max-width: 900px) {
+        .editorial-rotation-form .editorial-select { min-width: 0; max-width: 100%; }
       }
 
 `;

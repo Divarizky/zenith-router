@@ -8,6 +8,9 @@ test("responsive layout: shell has drawer toggle, backdrop, and responsive token
   initDb(":memory:");
   const res = await app.request("/dashboard");
   const html = await res.text();
+  const providerHtml = await (await app.request("/dashboard/providers/antigravity")).text();
+  const proxyHtml = await (await app.request("/dashboard/proxies")).text();
+  const usageHtml = await (await app.request("/dashboard/usage")).text();
 
   // 1. Tombol toggle drawer harus ada dengan kontrol ARIA
   assert.match(html, /class="sidebar-toggle"[^>]*aria-controls="sidebar"/);
@@ -32,6 +35,14 @@ test("responsive layout: shell has drawer toggle, backdrop, and responsive token
   assert.doesNotMatch(html, /@media \(max-width: 380px\)[\s\S]*?\.nav-link span\s*\{\s*display:\s*none;/);
   assert.match(html, /viewport-fit=cover/);
   assert.match(html, /env\(safe-area-inset-/);
+  assert.match(html, /@media \(max-width: 900px\)[\s\S]*?\.main-header\s*\{[\s\S]*?top:\s*0;[\s\S]*?padding-top:\s*calc\(0\.6rem \+ env\(safe-area-inset-top\)\);/);
+  assert.match(html, /\.grid\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(100%,\s*200px\),\s*1fr\)\)/);
+  assert.match(html, /\.grid-3\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(min\(100%,\s*280px\),\s*1fr\)\)/);
+  assert.match(html, /\.textarea-mono\s*\{[^}]*overflow-x:\s*auto/);
+  assert.match(providerHtml, /#acp-workers \.acp-worker-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\) auto auto/);
+  assert.match(providerHtml, /@media \(max-width: 640px\)[\s\S]*?#acp-workers \.acp-worker-row\s*\{[^}]*grid-template-columns:\s*1fr/);
+  assert.match(proxyHtml, /\.proxy-hero-meta\s*\{[^}]*flex:\s*1 1 min\(100%,\s*320px\)/);
+  assert.match(usageHtml, /@media \(max-width: 420px\)[\s\S]*?\.telemetry-grid\s*\{\s*grid-template-columns:\s*1fr;/);
   assert.match(html, /@media \(max-width: 900px\)[\s\S]*?input[^}]*font-size:\s*16px/);
   assert.match(html, /@media \(max-width: 480px\)[\s\S]*?\.zr-toast\s*\{[^}]*max-width:\s*none;/);
 });

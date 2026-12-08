@@ -164,7 +164,7 @@ export function parseZenithToolCalls(rawText) {
       out += rawText.slice(cursor);
       break;
     }
-    out += rawText.slice(cursor, openIdx);
+    out += rawText.slice(cursor, openIdx).replace(ASSISTANT_BEFORE_TAG_RE, "");
     const closeIdx = rawText.indexOf(ZENITH_TOOL_CALL_CLOSE, openIdx + ZENITH_TOOL_CALL_OPEN.length);
     if (closeIdx === -1) {
       malformed = true;
@@ -176,8 +176,9 @@ export function parseZenithToolCalls(rawText) {
     else malformed = true;
     cursor = closeIdx + ZENITH_TOOL_CALL_CLOSE.length;
   }
+  const cleaned = stripLeakedRolePrefixes(stripLeakedToolResults(out));
   return {
-    text: toolCalls.length > 0 ? out.trim() : out,
+    text: toolCalls.length > 0 ? cleaned.trim() : cleaned,
     toolCalls,
     malformed,
   };
@@ -189,12 +190,24 @@ const ZENITH_TOOL_RESULT_CLOSE_RE = /<\/zenith_tool_(?:result|call)\s*>/i;
 const TOOL_RESULT_PREFIX_RE = /(?:^|\n)[ \t]*tool_result:[ \t]*\r?\n?[ \t]*$/i;
 const TOOL_RESULT_LABEL_TAIL_RE = /tool_result:[ \t]*\r?\n?[ \t]*$/i;
 
+const ASSISTANT_LEADING_RE = /^(?:[ \t]*assistant:[ \t]*(?:\r?\n)*)+/i;
+const ASSISTANT_STANDALONE_LINE_RE = /(?:^|\r?\n)[ \t]*assistant:[ \t]*(?=\r?\n|$)/gi;
+const ASSISTANT_BEFORE_TAG_RE = /(?:^|\r?\n)[ \t]*assistant:[ \t]*$/i;
+
+/** Remove model-echoed `assistant:` role prefixes from complete or partial response text. */
+export function stripLeakedRolePrefixes(value) {
+  if (typeof value !== "string" || !value) return value || "";
+  return value
+    .replace(ASSISTANT_LEADING_RE, "")
+    .replace(ASSISTANT_STANDALONE_LINE_RE, "");
+}
+
 /** Remove model-echoed tool results from complete or partial response text. */
 export function stripLeakedToolResults(value) {
   if (typeof value !== "string" || !value) return value || "";
   const withLabel = /(?:^|\n)[ \t]*tool_result:[ \t]*\r?\n?[ \t]*<zenith_tool_result(?:\s+[^>]*)?>[\s\S]*?(?:<\/zenith_tool_result\s*>|<\/zenith_tool_call\s*>|$)/gi;
   const withoutLabel = /<zenith_tool_result(?:\s+[^>]*)?>[\s\S]*?(?:<\/zenith_tool_result\s*>|<\/zenith_tool_call\s*>|$)/gi;
-  return value.replace(withLabel, "").replace(withoutLabel, "");
+  return stripLeakedRolePrefixes(value.replace(withLabel, "").replace(withoutLabel, ""));
 }
 
 /**
@@ -206,6 +219,34 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
   let buf = "";
   let inTag = false;
   let inLeakedResult = false;
+  let hasEmittedText = false;
+  let atLineStart = true;
+  const emitText = (chunk) => {
+    if (!chunk) return;
+    hasEmittedText = true;
+    atLineStart = chunk.endsWith("\n");
+    onText?.(chunk);
+  };
+  const stripBeforeTag = (segment) => (
+    atLineStart
+      ? segment.replace(ASSISTANT_BEFORE_TAG_RE, "")
+      : segment.replace(/\r?\n[ \t]*assistant:[ \t]*$/i, "")
+  );
+  const assistantHoldStart = (value) => {
+    const lastNl = value.lastIndexOf("\n");
+    if (lastNl < 0 && !atLineStart) return value.length;
+    const lineStart = lastNl >= 0 ? lastNl + 1 : 0;
+    const trimmed = value.slice(lineStart).replace(/^[ \t]+/, "");
+    if (!trimmed) return lastNl >= 0 ? lastNl : 0;
+    if (
+      "assistant:".startsWith(trimmed.toLowerCase())
+      || /^assistant:[ \t]*$/i.test(trimmed)
+      || (/^assistant:[ \t]*<[^>]*$/i.test(trimmed) && holdPartialPrefix(value) > 0)
+    ) {
+      return lastNl >= 0 ? lastNl : 0;
+    }
+    return value.length;
+  };
   const callOpenRe = /<zenith_tool_call\s*>/i;
   const callCloseRe = /<\/zenith_tool_call\s*>/i;
   const maxCloseLength = Math.max("</zenith_tool_result>".length, "</zenith_tool_call>".length);
@@ -270,6 +311,35 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
           break;
         }
 
+        if (!hasEmittedText) {
+          const stripped = buf.replace(/^(?:[ \t\r\n]*assistant:[ \t]*(?:\r?\n)+)+/i, "");
+          if (stripped.length !== buf.length) {
+            buf = stripped;
+            atLineStart = true;
+            continue;
+          }
+          if (/^[ \t\r\n]*assistant:[ \t]*$/i.test(buf)) {
+            if (overflow()) break;
+            break;
+          }
+          if (/^[ \t]*assistant:[ \t]+\S/i.test(buf)) {
+            buf = buf.replace(/^[ \t]*assistant:[ \t]*/i, "");
+            continue;
+          }
+        } else {
+          const stripped = atLineStart ? buf.replace(/^[ \t]*assistant:[ \t]*\r?\n/i, "") : buf;
+          if (stripped.length !== buf.length) {
+            buf = stripped;
+            atLineStart = true;
+            continue;
+          }
+        }
+        const midStripped = buf.replace(/\r?\n[ \t]*assistant:[ \t]*(?=\r?\n)/gi, "");
+        if (midStripped.length !== buf.length) {
+          buf = midStripped;
+          continue;
+        }
+
         const callMatch = parseToolCalls ? buf.match(callOpenRe) : null;
         const resultCandidate = buf.search(ZENITH_TOOL_RESULT_CANDIDATE_RE);
         const resultMatch = buf.match(ZENITH_TOOL_RESULT_OPEN_RE);
@@ -279,20 +349,20 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
         // A result candidate that precedes a call must be held until its `>` arrives.
         if (resultIdx >= 0 && (callIdx < 0 || resultIdx < callIdx) && !resultMatch) {
           const holdFrom = resultPrefixStart(buf, resultIdx);
-          if (holdFrom > 0) onText?.(buf.slice(0, holdFrom));
+          if (holdFrom > 0) emitText(stripBeforeTag(buf.slice(0, holdFrom)));
           buf = buf.slice(holdFrom);
           if (overflow()) break;
           break;
         }
         if (resultMatch && (callIdx < 0 || resultMatch.index < callIdx)) {
           const prefixStart = resultPrefixStart(buf, resultMatch.index);
-          if (prefixStart > 0) onText?.(buf.slice(0, prefixStart));
+          if (prefixStart > 0) emitText(stripBeforeTag(buf.slice(0, prefixStart)));
           buf = buf.slice(resultMatch.index + resultMatch[0].length);
           inLeakedResult = true;
           continue;
         }
         if (callMatch) {
-          if (callIdx > 0) onText?.(buf.slice(0, callIdx));
+          if (callIdx > 0) emitText(stripBeforeTag(buf.slice(0, callIdx)));
           buf = buf.slice(callIdx + callMatch[0].length);
           inTag = true;
           continue;
@@ -306,10 +376,10 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
           const marker = buf.indexOf("<", labelCandidate);
           if (marker >= 0 && suffixPrefixLength(buf.slice(marker), "<zenith_tool_result") > 0) labelHoldFrom = labelCandidate;
         }
-        const holdFrom = Math.max(0, Math.min(labelHoldFrom, buf.length - prefixHold));
+        const holdFrom = Math.max(0, Math.min(labelHoldFrom, buf.length - prefixHold, assistantHoldStart(buf)));
         const safeLen = holdFrom;
         if (safeLen > 0) {
-          onText?.(buf.slice(0, safeLen));
+          emitText(buf.slice(0, safeLen));
           buf = buf.slice(safeLen);
         }
         if (overflow()) break;
@@ -327,10 +397,15 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
         const candidate = buf.search(ZENITH_TOOL_RESULT_CANDIDATE_RE);
         if (candidate >= 0) {
           const prefixStart = resultPrefixStart(buf, candidate);
-          if (prefixStart > 0) onText?.(buf.slice(0, prefixStart));
+          const safePrefix = stripBeforeTag(buf.slice(0, prefixStart));
+          const finalPrefix = hasEmittedText ? safePrefix : stripLeakedRolePrefixes(safePrefix);
+          if (finalPrefix) emitText(finalPrefix);
         } else {
           const safe = stripLeakedToolResults(buf);
-          if (safe) onText?.(safe);
+          const finalSafe = hasEmittedText
+            ? safe.replace(atLineStart ? ASSISTANT_BEFORE_TAG_RE : /\r?\n[ \t]*assistant:[ \t]*$/i, "")
+            : stripLeakedRolePrefixes(safe);
+          if (finalSafe) emitText(finalSafe);
         }
         buf = "";
       }

@@ -74,3 +74,34 @@ test("stream parser reports unclosed and invalid tool-call tags without leaking 
   assert.equal(unclosedText.join(""), "answer ");
   assert.equal(malformed.length, 1);
 });
+
+test("non-stream Zenith parser strips leaked assistant role prefixes without breaking prose", () => {
+  const open = String.fromCharCode(60) + "zenith_tool_call";
+  const close = String.fromCharCode(60) + "/zenith_tool_call>";
+  const onlyRole = parseZenithToolCalls("assistant: \n\n\nassistant: \n\nassistant: " + open + ">{\"name\":\"read\",\"arguments\":{}}" + close);
+  assert.equal(onlyRole.text, "");
+  assert.equal(onlyRole.toolCalls.length, 1);
+
+  const withProse = parseZenithToolCalls("assistant: Here is the result.\nThe label assistant: mid-line stays intact.");
+  assert.equal(withProse.text, "Here is the result.\nThe label assistant: mid-line stays intact.");
+});
+
+test("stream parser strips chunk-split assistant role prefixes around tool calls", () => {
+  const open = String.fromCharCode(60) + "zenith_tool_call>";
+  const close = String.fromCharCode(60) + "/zenith_tool_call>";
+  const text = [];
+  const calls = [];
+  const parser = createToolCallStreamParser({ onText: value => text.push(value), onToolCall: value => calls.push(value) });
+  const input = "assistant: \n\n\nassistant: " + open + "{\"name\":\"read\",\"arguments\":{}}" + close + "\nassistant: \n" + open + "{\"name\":\"bash\",\"arguments\":{}}" + close;
+  for (let i = 0; i < input.length; i += 2) parser.push(input.slice(i, i + 2));
+  parser.flush();
+  assert.equal(calls.length, 2);
+  assert.equal(text.join("").trim(), "");
+
+  const prose = [];
+  const proseParser = createToolCallStreamParser({ onText: value => prose.push(value) });
+  const proseInput = "assistant: Answer with assistant: mid-line intact.";
+  for (let i = 0; i < proseInput.length; i += 3) proseParser.push(proseInput.slice(i, i + 3));
+  proseParser.flush();
+  assert.equal(prose.join(""), "Answer with assistant: mid-line intact.");
+});

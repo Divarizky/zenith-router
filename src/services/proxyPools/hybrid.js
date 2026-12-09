@@ -5,7 +5,7 @@ import { getSetting, setSetting } from "../settings.js";
 import { clearProxyPoolExhausted, extractWarpNode } from "./signals.js";
 import { validateProxyAddress } from "./validation.js";
 
-const WARP_POOL_STATUS_URL = process.env.WARP_POOL_STATUS_URL || "http://127.0.0.1:8405/status";
+const DEFAULT_WARP_POOL_STATUS_URL = "http://127.0.0.1:8405/status";
 const WARP_READINESS_TTL_MS = 180000;
 const HYBRID_READINESS_TTL_MS = 180000;
 const HYBRID_MODE_KEY = "opencode_egress_mode";
@@ -249,16 +249,73 @@ export function isWarpPoolReady(pool, now = Date.now(), explicitLane = null) {
   return getWarpPoolReadiness(pool, now, explicitLane).state === "ready";
 }
 
-export async function syncWarpReadiness(fetchFn = fetch, now = Date.now()) {
+function deriveWarpStatusUrl(rawRotateUrl) {
+  const value = String(rawRotateUrl || "").trim();
+  if (!value) return null;
+  let parsed;
   try {
-    const res = await fetchFn(WARP_POOL_STATUS_URL, { signal: AbortSignal.timeout(2000) });
-    if (!res.ok) throw new Error(`WARP readiness HTTP ${res.status}`);
-    const snapshot = await res.json();
-    return setWarpReadinessSnapshot(snapshot, now);
+    parsed = new URL(value);
   } catch {
+    return null;
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) return null;
+  const path = parsed.pathname.replace(/\/+$/, "");
+  if (/(^|\/)rotate$/i.test(path)) {
+    parsed.pathname = path.replace(/\/rotate$/i, "/status");
+  } else if (/(^|\/)status$/i.test(path)) {
+    parsed.pathname = path || "/status";
+  } else {
+    parsed.pathname = `${path || ""}/status`;
+  }
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.href;
+}
+
+function resolveWarpStatusUrls() {
+  const configured = String(process.env.WARP_POOL_STATUS_URL || "").trim();
+  if (configured) return [configured];
+
+  const config = getOpencodeHybridEgressConfig();
+  const warpEntries = (config.probeEntries || config.entries).filter((entry) => (
+    entry.adapter === "warp"
+    && Number(entry.pool?.is_active) === 1
+  ));
+  const urlsByOrigin = new Map();
+  for (const entry of warpEntries) {
+    const statusUrl = deriveWarpStatusUrl(entry.pool?.rotate_url);
+    if (!statusUrl) continue;
+    try {
+      const origin = new URL(statusUrl).origin;
+      if (!urlsByOrigin.has(origin)) urlsByOrigin.set(origin, statusUrl);
+    } catch {
+      // deriveWarpStatusUrl already validates this, but keep resolution defensive.
+    }
+  }
+  return urlsByOrigin.size ? [...urlsByOrigin.values()] : [DEFAULT_WARP_POOL_STATUS_URL];
+}
+
+export async function syncWarpReadiness(fetchFn = fetch, now = Date.now()) {
+  const statusUrls = resolveWarpStatusUrls();
+  const results = await Promise.allSettled(statusUrls.map(async (statusUrl) => {
+    const res = await fetchFn(statusUrl, { signal: AbortSignal.timeout(2000) });
+    if (!res.ok) throw new Error(`WARP readiness HTTP ${res.status}`);
+    return res.json();
+  }));
+  const snapshots = results
+    .filter((result) => result.status === "fulfilled")
+    .map((result) => result.value)
+    .filter((snapshot) => snapshot && typeof snapshot === "object" && Array.isArray(snapshot.nodes));
+  if (!snapshots.length) {
     resetWarpReadinessSnapshot();
     return false;
   }
+  const mergedNodes = snapshots.flatMap((snapshot) => snapshot.nodes);
+  return setWarpReadinessSnapshot({
+    ...snapshots[0],
+    fresh: snapshots.every((snapshot) => snapshot.fresh === true),
+    nodes: mergedNodes,
+  }, now);
 }
 
 function hybridPoolFingerprint(pool, probeUrl) {

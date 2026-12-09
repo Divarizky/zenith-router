@@ -17,6 +17,7 @@ import {
   setWarpReadinessSnapshot,
   getWarpPoolReadiness,
   isProxyPoolExhausted,
+  syncWarpReadiness,
   setProxyRotationStrategy,
   syncProtonReadiness,
 } from "../src/services/proxyPools.js";
@@ -59,6 +60,64 @@ function ok() {
     headers: { "Content-Type": "application/json" },
   });
 }
+
+test("syncWarpReadiness memprioritaskan WARP_POOL_STATUS_URL dari env", async () => {
+  seed();
+  const previous = process.env.WARP_POOL_STATUS_URL;
+  process.env.WARP_POOL_STATUS_URL = "http://status.override.test:8405/custom";
+  const calls = [];
+  try {
+    const result = await syncWarpReadiness(async (url) => {
+      calls.push(url);
+      return new Response(JSON.stringify({ fresh: true, nodes: [{ node: 1, ready: true, state: "ready" }] }), { status: 200 });
+    }, 1000);
+    assert.equal(result, true);
+    assert.deepEqual(calls, ["http://status.override.test:8405/custom"]);
+  } finally {
+    if (previous === undefined) delete process.env.WARP_POOL_STATUS_URL;
+    else process.env.WARP_POOL_STATUS_URL = previous;
+  }
+});
+
+test("syncWarpReadiness menurunkan /status dari rotate_url WARP", async () => {
+  seed();
+  const previous = process.env.WARP_POOL_STATUS_URL;
+  delete process.env.WARP_POOL_STATUS_URL;
+  try {
+    const warp = addProxyPool({ name: "warp", url: "http://warp.local:3128", rotate_url: "http://100.90.253.83:8405/rotate" });
+    configure("enforce", { [warp.id]: { adapter: "warp", lane: 1 } });
+    const calls = [];
+    const result = await syncWarpReadiness(async (url) => {
+      calls.push(url);
+      return new Response(JSON.stringify({ fresh: true, nodes: [{ node: 1, ready: true, state: "ready" }] }), { status: 200 });
+    }, 1000);
+    assert.equal(result, true);
+    assert.deepEqual(calls, ["http://100.90.253.83:8405/status"]);
+  } finally {
+    if (previous === undefined) delete process.env.WARP_POOL_STATUS_URL;
+    else process.env.WARP_POOL_STATUS_URL = previous;
+  }
+});
+
+test("syncWarpReadiness fallback ke status localhost tanpa rotate_url WARP yang valid", async () => {
+  seed();
+  const previous = process.env.WARP_POOL_STATUS_URL;
+  delete process.env.WARP_POOL_STATUS_URL;
+  try {
+    const warp = addProxyPool({ name: "warp", url: "http://warp.local:3128", rotate_url: "not-a-url" });
+    configure("enforce", { [warp.id]: { adapter: "warp", lane: 1 } });
+    const calls = [];
+    const result = await syncWarpReadiness(async (url) => {
+      calls.push(url);
+      return new Response(JSON.stringify({ fresh: true, nodes: [{ node: 1, ready: true, state: "ready" }] }), { status: 200 });
+    }, 1000);
+    assert.equal(result, true);
+    assert.deepEqual(calls, ["http://127.0.0.1:8405/status"]);
+  } finally {
+    if (previous === undefined) delete process.env.WARP_POOL_STATUS_URL;
+    else process.env.WARP_POOL_STATUS_URL = previous;
+  }
+});
 
 test("shadow mengecualikan Proton dari planner lama selama 12 request round-robin", () => {
   seed();

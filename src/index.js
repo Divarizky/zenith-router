@@ -128,6 +128,8 @@ import {
 } from "./security.js";
 import { isAdminProtected } from "./services/adminAuth.js";
 import { getConnections } from "./db/index.js";
+import { listProxyPools } from "./services/proxyPools.js";
+import { getPoolEgressIp } from "./services/proxyEgressProbe.js";
 import { getAllProviders, getProvider } from "./providers/index.js";
 import { startModelSyncScheduler } from "./services/modelSync.js";
 import { startOpencodeCatalogRefresh } from "./services/opencodeCatalog.js";
@@ -361,6 +363,23 @@ app.post("/v1/messages", handleMessages);
 app.post("/v1/responses", handleResponses);
 
 // Analytics & Usage
+app.get("/api/proxies/status", (c) => {
+  const pools = listProxyPools().map((p) => {
+    const egress = getPoolEgressIp(p.id);
+    return {
+      id: p.id,
+      name: p.name,
+      is_active: Number(p.is_active) === 1,
+      warpReadiness: p.warpReadiness || null,
+      exhaustedState: p.exhaustedState || null,
+      last_test_ok: p.last_test_ok ?? null,
+      last_test_ms: p.last_test_ms ?? null,
+      last_test_error: p.last_test_error || null,
+      egressIp: egress?.ip || null,
+    };
+  });
+  return c.json({ ok: true, now: Date.now(), pools });
+});
 app.get("/api/usage", handleGetUsage);
 app.get("/api/quota", handleGetQuota);
 app.get("/api/models", handleGetModelOptions);
@@ -475,7 +494,7 @@ export function startServer() {
     }
   } catch {}
   syncHybridReadiness().catch(() => {});
-  const egressReadinessTimer = setInterval(() => syncHybridReadiness().catch(() => {}), 60000);
+  const egressReadinessTimer = setInterval(() => syncHybridReadiness().catch(() => {}), 10000);
   egressReadinessTimer.unref?.();
   startTokenRefreshScheduler();
   startOpencodeBridgeService().catch(() => {});

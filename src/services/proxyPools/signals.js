@@ -79,6 +79,15 @@ export function noteProxyPoolSuccess(poolEntry, requestStartedAt, now = Date.now
   return true;
 }
 
+export function clearProxyPoolExhausted(poolIdOrUrl) {
+  const keys = poolExhaustionKeys(poolIdOrUrl);
+  let cleared = false;
+  for (const key of keys) {
+    if (poolExhaustedMap.delete(key)) cleared = true;
+  }
+  return cleared;
+}
+
 export function resetProxyPoolExhausted() {
   poolExhaustedMap.clear();
 }
@@ -148,11 +157,13 @@ function recordProxyPool429Strike(poolEntry, { status = null, reason = "", retry
   if (strikes < budget) return false;
 
   // Keep the pool and gate on the same deadline: a valid Retry-After wins,
-  // but a quota cooldown never crosses the next UTC reset plus the 30s guard.
-  const resetMs = msUntilNextMidnightUtc(now) + 30000;
-  const effectiveRetryAfterMs = Number(retryAfterMs) > 0 ? Math.min(Number(retryAfterMs), resetMs) : resetMs;
+  // but WARP nodes use a short 45s cooldown while static egress waits until UTC reset + 30s.
+  const untilMidnight = msUntilNextMidnightUtc(now) + 30000;
+  const isWarp = extractWarpNode(poolEntry) !== null;
+  const defaultCooldownMs = isWarp ? 45000 : untilMidnight;
+  const effectiveRetryAfterMs = Number(retryAfterMs) > 0 ? Math.min(Number(retryAfterMs), untilMidnight) : defaultCooldownMs;
   const until = now + effectiveRetryAfterMs;
-  const metadata = { at: now, retryAfterMs: Number(retryAfterMs) > 0 ? Number(retryAfterMs) : null, source: Number(retryAfterMs) > 0 ? "retry-after" : "utc-reset", laneKey: poolKey };
+  const metadata = { at: now, retryAfterMs: Number(retryAfterMs) > 0 ? Number(retryAfterMs) : null, source: Number(retryAfterMs) > 0 ? "retry-after" : isWarp ? "warp-cooldown" : "utc-reset", laneKey: poolKey };
   markProxyPoolExhausted(poolEntry, until, metadata);
   captureLine(
     `[PROXY] quota cooldown lane=${poolEntry.name || poolEntry.id || poolKey} sampai=${new Date(until).toISOString()} sumber=${metadata.source}`

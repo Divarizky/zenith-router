@@ -4,6 +4,7 @@ import { app } from "../src/index.js";
 import { initDb, addProxyPool } from "../src/db/index.js";
 import { setSetting } from "../src/services/settings.js";
 import { setCustomExecutor } from "../src/executors/base.js";
+import { getOpencodeGateState, noteOpencodeGateRejection, opencodeGateKey, resetOpencodeGate } from "../src/services/opencodeGate.js";
 import {
   getOpencodeHybridEgressConfig,
   getProtonPoolReadiness,
@@ -14,6 +15,8 @@ import {
   resetProxyPoolExhausted,
   resetProxyRotation,
   setWarpReadinessSnapshot,
+  getWarpPoolReadiness,
+  isProxyPoolExhausted,
   setProxyRotationStrategy,
   syncProtonReadiness,
 } from "../src/services/proxyPools.js";
@@ -241,4 +244,74 @@ test("hybrid tidak melompati upstream 429 ke Proton", async () => {
     setCustomExecutor(null);
   }
   assert.deepEqual(calls, [warp.url]);
+});
+
+test("hybrid mencoba semua node WARP ready sebelum Proton dan fallback ke cooldown terpendek saat semua cooldown", async () => {
+  seed();
+  resetOpencodeGate();
+  const w1 = addProxyPool({ name: "warp-node-1", url: "http://127.0.0.1:3129" });
+  const w2 = addProxyPool({ name: "warp-node-2", url: "http://127.0.0.1:3130" });
+  const w3 = addProxyPool({ name: "warp-node-3", url: "http://127.0.0.1:3131" });
+  const proton = addProxyPool({ name: "vpn-proton-1", url: "http://proton.local:3128" });
+  configure("enforce", {
+    [w1.id]: { adapter: "warp", lane: 1 },
+    [w2.id]: { adapter: "warp", lane: 2 },
+    [w3.id]: { adapter: "warp", lane: 3 },
+    [proton.id]: { adapter: "proton", lane: "proton" },
+  });
+  setProxyRotationStrategy("opencode", "round_robin");
+  const now = 10000;
+  setWarpReadinessSnapshot({
+    fresh: true,
+    nodes: [
+      { node: 1, ready: true, state: "ready", ipv6_prefix64: "2a09:bac5:1::/64", last_restart_ts: 100 },
+      { node: 2, ready: true, state: "ready", ipv6_prefix64: "2a09:bac5:2::/64", last_restart_ts: 100 },
+      { node: 3, ready: true, state: "ready", ipv6_prefix64: "2a09:bac5:3::/64", last_restart_ts: 100 },
+    ],
+  }, now);
+  await syncProtonReadiness({ now, probeFn: async () => new Response("203.0.113.50") });
+
+  const plan = planOpencodeHybridEntries("round_robin", now);
+  assert.deepEqual(plan.map((e) => e.id), [w1.id, w2.id, w3.id, proton.id]);
+
+  markProxyPoolExhausted(w1.id, now + 45000);
+  markProxyPoolExhausted(w2.id, now + 15000);
+  markProxyPoolExhausted(w3.id, now + 30000);
+  markProxyPoolExhausted(proton.id, now + 3600000);
+  const fallbackPlan = planOpencodeHybridEntries("round_robin", now);
+  assert.deepEqual(fallbackPlan.map((e) => e.id), [w2.id, w3.id, w1.id, proton.id]);
+});
+
+test("setWarpReadinessSnapshot membersihkan cooldown gate dan exhausted saat node WARP recover atau ganti prefix", () => {
+  seed();
+  resetOpencodeGate();
+  const w1 = addProxyPool({ name: "warp-node-1", url: "http://127.0.0.1:3129" });
+  const w2 = addProxyPool({ name: "warp-node-2", url: "http://127.0.0.1:3130" });
+  setWarpReadinessSnapshot({
+    fresh: true,
+    nodes: [
+      { node: 1, ready: false, recovering: true, state: "recovering", ipv6_prefix64: "2a09:bac5:1::/64", last_restart_ts: 100 },
+      { node: 2, ready: true, recovering: false, state: "ready", ipv6_prefix64: "2a09:bac5:2::/64", last_restart_ts: 100 },
+    ],
+  }, 1000);
+  assert.equal(getWarpPoolReadiness(w1, 1000).state, "recovering");
+  assert.equal(getWarpPoolReadiness(w1, 1000).recovering, true);
+
+  markProxyPoolExhausted(w1, 50000);
+  noteOpencodeGateRejection(opencodeGateKey(w1.url), { status: 429, shapeOk: true, error: "FreeUsageLimitError" }, 1000);
+  markProxyPoolExhausted(w2, 50000);
+  noteOpencodeGateRejection(opencodeGateKey(w2.url), { status: 429, shapeOk: true, error: "FreeUsageLimitError" }, 1000);
+
+  setWarpReadinessSnapshot({
+    fresh: true,
+    nodes: [
+      { node: 1, ready: true, recovering: false, state: "ready", ipv6_prefix64: "2a09:bac5:1::/64", last_restart_ts: 200 },
+      { node: 2, ready: true, recovering: false, state: "ready", ipv6_prefix64: "2a09:bac5:99::/64", last_restart_ts: 205 },
+    ],
+  }, 2000);
+
+  assert.equal(isProxyPoolExhausted(w1.id, 2000), false);
+  assert.equal(getOpencodeGateState(opencodeGateKey(w1.url), 2000), null);
+  assert.equal(isProxyPoolExhausted(w2.id, 2000), false);
+  assert.equal(getOpencodeGateState(opencodeGateKey(w2.url), 2000), null);
 });

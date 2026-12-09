@@ -492,4 +492,23 @@ test("catalog - the standalone refresher fetches once, survives failures and doe
     clearInterval(timer);
     resetOpencodeCatalog();
   }
+});test("gate - FreeUsageLimit without Retry-After uses 45s for WARP nodes and UTC midnight for static egress, while client Retry-After caps at 60s", () => {
+  resetOpencodeGate();
+  const fixedNow = Date.UTC(2026, 10, 14, 12, 0, 0);
+  const warpState = noteOpencodeGateRejection(
+    "http://127.0.0.1:3129",
+    { status: 429, shapeOk: true, error: "FreeUsageLimitError: limit reached" },
+    fixedNow
+  );
+  assert.strictEqual(warpState.retryAfterMs, 45000);
+
+  const staticState = noteOpencodeGateRejection(
+    "http://static-egress.local:8118",
+    { status: 429, shapeOk: true, error: "FreeUsageLimitError: limit reached" },
+    fixedNow
+  );
+  assert.strictEqual(staticState.retryAfterMs, 12 * 3600 * 1000 + 30000);
+  const res = buildOpencodeGateResponse(staticState);
+  assert.strictEqual(res.headers.get("Retry-After"), "60");
+  resetOpencodeGate();
 });

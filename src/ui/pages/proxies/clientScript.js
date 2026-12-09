@@ -81,4 +81,75 @@ export const PROXIES_CLIENT_SCRIPT = `
       });
     }
   });
+
+  (function initProxyStatusPolling() {
+    function esc(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function applyPoolStatus(pool, nowMs) {
+      var id = pool.id;
+      var warpEl = document.querySelector('[data-proxy-warp="' + id + '"]');
+      if (warpEl && pool.warpReadiness) {
+        var wr = pool.warpReadiness;
+        var st = wr.state || 'unknown';
+        warpEl.className = 'pill ' + (st === 'ready' ? 'pill-success' : st === 'recovering' ? 'pill-accent' : st === 'degraded' ? 'pill-warning' : '');
+        warpEl.title = st === 'degraded' && wr.lastError ? ('WARP degraded: ' + wr.lastError) : 'Status koneksi node WARP secara real-time';
+        var html = 'WARP: ' + esc(st);
+        if (st === 'degraded' && wr.lastError) html += ' &middot; ' + esc(wr.lastError);
+        if (wr.ipv6Prefix64) html += ' &middot; <code>' + esc(wr.ipv6Prefix64) + '</code>';
+        warpEl.innerHTML = html;
+      }
+
+      var exhEl = document.querySelector('[data-proxy-exhausted="' + id + '"]');
+      if (exhEl) {
+        var ex = pool.exhaustedState;
+        if (ex && ex.until > nowMs) {
+          var rem = Math.max(1, Math.ceil((ex.until - nowMs) / 1000));
+          var srcLabel = ex.source === 'retry-after' ? 'Retry-After' : (ex.source === 'warp-cooldown' ? 'WARP 45s' : 'reset UTC');
+          exhEl.style.display = '';
+          exhEl.innerHTML = 'kuota cooldown (' + rem + 's &middot; ' + esc(srcLabel) + ')';
+        } else {
+          exhEl.style.display = 'none';
+          exhEl.innerHTML = '';
+        }
+      }
+
+      var egressEl = document.querySelector('[data-proxy-egress="' + id + '"]');
+      if (egressEl && pool.egressIp) {
+        egressEl.innerHTML = 'Exit IP: <code>' + esc(pool.egressIp) + '</code>';
+      }
+    }
+
+    var inFlight = false;
+    function pollProxyStatus() {
+      if (inFlight || document.hidden) return;
+      inFlight = true;
+      fetch('/api/proxies/status', { headers: { 'Accept': 'application/json' } })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (!data || !Array.isArray(data.pools)) return;
+          var nowMs = Number(data.now) || Date.now();
+          for (var i = 0; i < data.pools.length; i++) {
+            applyPoolStatus(data.pools[i], nowMs);
+          }
+        })
+        .catch(function () {})
+        .finally(function () { inFlight = false; });
+    }
+
+    var timer = setInterval(pollProxyStatus, 5000);
+    var onVis = function () { if (!document.hidden) pollProxyStatus(); };
+    document.addEventListener('visibilitychange', onVis);
+    if (window.__zrSwapCleanups) {
+      window.__zrSwapCleanups.push(function () {
+        clearInterval(timer);
+        document.removeEventListener('visibilitychange', onVis);
+      });
+    }
+  })();
 `;

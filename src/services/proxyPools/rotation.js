@@ -3,7 +3,7 @@ import { getSetting, setSetting } from "../settings.js";
 import { getOpencodeGateState } from "../opencodeGate.js";
 import { validateProxyAddress } from "./validation.js";
 import { getOpencodeHybridEgressConfig, getOpencodeHybridMode, isWarpPoolReady, isProtonPoolReady, resetProtonReadinessSnapshot } from "./hybrid.js";
-import { isProxyPoolExhausted } from "./signals.js";
+import { getProxyPoolExhaustedUntil, isProxyPoolExhausted } from "./signals.js";
 
 const ROT_FIELD = "rotate_" + "token";
 const hybridRotationCursors = new Map();
@@ -71,6 +71,12 @@ function hybridEntry(entry) {
  * occupies the final slot when ready. Cooling-down lanes are excluded rather
  * than appended, so enforce mode can fail closed with zero dispatches.
  */
+function hybridCooldownUntil(entry, now) {
+  const poolUntil = getProxyPoolExhaustedUntil(entry.pool.id, now) || getProxyPoolExhaustedUntil(entry.pool.url, now) || 0;
+  const gateUntil = getOpencodeGateState(entry.pool.url, now)?.until || 0;
+  return Math.max(poolUntil, gateUntil);
+}
+
 export function planOpencodeHybridEntries(strategy = "round_robin", now = Date.now()) {
   const config = getOpencodeHybridEgressConfig();
   if (!config.valid || config.mode === "off") return [];
@@ -78,7 +84,7 @@ export function planOpencodeHybridEntries(strategy = "round_robin", now = Date.n
     && !validateProxyAddress(entry.pool.url)
     && !isProxyPoolExhausted(entry.pool.id, now)
     && !isProxyPoolExhausted(entry.pool.url, now)
-    && !getOpencodeGateState(entry.pool.url);
+    && !getOpencodeGateState(entry.pool.url, now);
   const warp = config.entries.filter((entry) => entry.adapter === "warp" && available(entry) && isWarpPoolReady(entry.pool, now, entry.lane));
   const proton = config.entries.filter((entry) => entry.adapter === "proton" && available(entry) && isProtonPoolReady(entry.poolId, now));
   let orderedWarp = [...warp];
@@ -93,8 +99,19 @@ export function planOpencodeHybridEntries(strategy = "round_robin", now = Date.n
     orderedWarp = orderedWarp.slice(start).concat(orderedWarp.slice(0, start));
     hybridRotationCursors.set("opencode", (start + 1) % orderedWarp.length);
   }
-  const selected = proton.length ? [...orderedWarp.slice(0, 2), proton[0]] : orderedWarp.slice(0, 3);
-  return selected.map((entry) => hybridEntry(entry));
+  const selected = proton.length ? [...orderedWarp, proton[0]] : orderedWarp;
+  if (selected.length > 0) {
+    return selected.map((entry) => hybridEntry(entry));
+  }
+  const fallbackCandidates = config.entries.filter((entry) => {
+    if (Number(entry.pool.is_active) !== 1 || validateProxyAddress(entry.pool.url)) return false;
+    const ready = entry.adapter === "warp"
+      ? isWarpPoolReady(entry.pool, now, entry.lane)
+      : isProtonPoolReady(entry.poolId, now);
+    return ready && hybridCooldownUntil(entry, now) > now;
+  });
+  fallbackCandidates.sort((a, b) => hybridCooldownUntil(a, now) - hybridCooldownUntil(b, now));
+  return fallbackCandidates.map((entry) => hybridEntry(entry));
 }
 
 export function resetHybridRotation() {

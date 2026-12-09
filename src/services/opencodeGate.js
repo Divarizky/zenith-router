@@ -10,10 +10,12 @@
  * from a shape this router got wrong.
  */
 import { captureLine } from "./logger.js";
+import { extractWarpNode } from "./proxyPools/signals.js";
 
 export const OPENCODE_GATE_DEFAULT_COOLDOWN_MS = 30000;
 export const OPENCODE_GATE_DEFAULT_STATUS = 429;
 export const OPENCODE_GATE_MAX_COOLDOWN_MS = 600000;
+export const OPENCODE_GATE_CLIENT_RETRY_AFTER_MAX_SEC = 60;
 
 const GATE_ERROR_TYPES = new Set(["FreeTierError", "UpgradeRequired", "FreeUsageLimitError"]);
 const GATE_MESSAGE_RE = /freetiererror|free tier|detect abuse traffic|upgrade required|freeusagelimiterror|free usage limit/i;
@@ -196,8 +198,10 @@ export function noteOpencodeGateRejection(
   }
   const isVersionFloor = status === 426;
   const untilMidnight = msUntilNextMidnightUtc(now) + 30000;
+  const isWarp = extractWarpNode(key) !== null;
+  const defaultFreeUsageMs = isWarp ? 45000 : untilMidnight;
   const cooldownMs = isFreeUsageLimit
-    ? (retryAfterMs && retryAfterMs > 0 ? Math.min(retryAfterMs, untilMidnight) : untilMidnight)
+    ? (retryAfterMs && retryAfterMs > 0 ? Math.min(retryAfterMs, untilMidnight) : defaultFreeUsageMs)
     : (retryAfterMs && retryAfterMs > 0
         ? Math.min(retryAfterMs, OPENCODE_GATE_MAX_COOLDOWN_MS)
         : escalateOpencodeCooldown(baseMs, strikes));
@@ -246,13 +250,24 @@ export function resetOpencodeGate() {
   strikeState.clear();
 }
 
+export function opencodeGateClientRetryAfterMaxSec() {
+  const raw = process.env.ZENITH_OPENCODE_CLIENT_RETRY_AFTER_MAX_SEC;
+  const sec = raw === undefined || raw === "" ? OPENCODE_GATE_CLIENT_RETRY_AFTER_MAX_SEC : Number(raw);
+  return Number.isFinite(sec) && sec > 0 ? sec : OPENCODE_GATE_CLIENT_RETRY_AFTER_MAX_SEC;
+}
+
+function clientRetryAfterSec(state) {
+  const rawSec = Math.max(1, Math.ceil((state?.retryAfterMs ?? opencodeGateCooldownMs()) / 1000));
+  return Math.min(rawSec, opencodeGateClientRetryAfterMaxSec());
+}
+
 /**
  * Local answer while cooling down. Keeping the upstream status would look like
  * a fresh refusal and invite the same retry, so the status defaults to 429 with
  * `Retry-After` and the same `X-OpenCode-Gate` label the bridge publishes.
  */
 export function buildOpencodeGateResponse(state) {
-  const retryAfterSec = Math.max(1, Math.ceil((state?.retryAfterMs ?? opencodeGateCooldownMs()) / 1000));
+  const retryAfterSec = clientRetryAfterSec(state);
   const headers = {
     "Content-Type": "application/json",
     "Retry-After": String(retryAfterSec),
@@ -274,7 +289,7 @@ export function buildOpencodeGateResponse(state) {
 
 /** Attach the gate labels to an upstream refusal without changing its status. */
 export function withOpencodeGateHeaders(res, state) {
-  const retryAfterSec = Math.max(1, Math.ceil((state?.retryAfterMs ?? opencodeGateCooldownMs()) / 1000));
+  const retryAfterSec = clientRetryAfterSec(state);
   const headers = new Headers(res.headers);
   headers.set("Retry-After", String(retryAfterSec));
   headers.set("X-OpenCode-Gate", state?.gate || "ip-throttled");

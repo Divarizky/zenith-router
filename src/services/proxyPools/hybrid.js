@@ -1,6 +1,8 @@
 import { getProxyPools } from "../../db/index.js";
 import { proxyFetch } from "../../executors/proxy.js";
+import { clearOpencodeGateCooldown } from "../opencodeGate.js";
 import { getSetting, setSetting } from "../settings.js";
+import { clearProxyPoolExhausted, extractWarpNode } from "./signals.js";
 import { validateProxyAddress } from "./validation.js";
 
 const WARP_POOL_STATUS_URL = process.env.WARP_POOL_STATUS_URL || "http://127.0.0.1:8405/status";
@@ -166,17 +168,43 @@ export function setWarpReadinessSnapshot(snapshot, now = Date.now()) {
     warpReadinessSnapshot = null;
     return false;
   }
+  const prevNodes = warpReadinessSnapshot?.nodes || null;
   const nodes = new Map();
+  const recoveredNodes = new Set();
   for (const node of snapshot.nodes) {
     const number = Number(node?.node);
-    if (Number.isInteger(number) && number > 0) nodes.set(number, {
-      ready: node.ready === true,
-      state: String(node.state || "unknown"),
-      lastError: node.last_error || null,
-      observedAt: Number(node?.observed_at ?? node?.observedAt ?? node?.checked_at ?? node?.checkedAt ?? now),
-    });
+    if (Number.isInteger(number) && number > 0) {
+      const nextNode = {
+        ready: node.ready === true,
+        state: String(node.state || "unknown"),
+        lastError: node.last_error || null,
+        observedAt: Number(node?.observed_at ?? node?.observedAt ?? node?.checked_at ?? node?.checkedAt ?? now),
+        ipv6Prefix64: node?.ipv6_prefix64 ? String(node.ipv6_prefix64) : null,
+        lastRestartTs: Number(node?.last_restart_ts) || 0,
+        recovering: node?.recovering === true || String(node?.state || "").toLowerCase() === "recovering",
+      };
+      nodes.set(number, nextNode);
+      const prev = prevNodes?.get(number);
+      if (prev) {
+        const prefixChanged = Boolean(nextNode.ipv6Prefix64 && prev.ipv6Prefix64 && nextNode.ipv6Prefix64 !== prev.ipv6Prefix64);
+        const restarted = nextNode.lastRestartTs > (prev.lastRestartTs || 0);
+        const recovered = nextNode.ready === true && (prev.ready === false || prev.state === "recovering" || prev.state === "degraded");
+        if (prefixChanged || restarted || recovered) {
+          recoveredNodes.add(number);
+        }
+      }
+    }
   }
   warpReadinessSnapshot = { checkedAt: now, fresh: snapshot.fresh === true, nodes, hybridFingerprint: currentHybridWarpFingerprint() };
+  if (recoveredNodes.size > 0) {
+    for (const pool of getProxyPools()) {
+      const nodeNum = extractWarpNode(pool);
+      if (nodeNum !== null && recoveredNodes.has(nodeNum)) {
+        clearOpencodeGateCooldown(pool.url);
+        clearProxyPoolExhausted(pool);
+      }
+    }
+  }
   return true;
 }
 
@@ -200,10 +228,20 @@ export function getWarpPoolReadiness(pool, now = Date.now(), explicitLane = null
   if (now - observedAt > WARP_READINESS_TTL_MS) {
     return { state: "unknown", checkedAt: observedAt, lastError: node.lastError || null };
   }
+  const normalizedState = node.ready === true && node.state === "ready"
+    ? "ready"
+    : node.state === "recovering" || node.recovering
+      ? "recovering"
+      : node.state === "degraded"
+        ? "degraded"
+        : "unknown";
   return {
-    state: node.ready === true && node.state === "ready" ? "ready" : (node.state === "degraded" ? "degraded" : "unknown"),
+    state: normalizedState,
     checkedAt: observedAt,
     lastError: node.lastError || null,
+    ipv6Prefix64: node.ipv6Prefix64 || null,
+    lastRestartTs: node.lastRestartTs || 0,
+    recovering: Boolean(node.recovering || normalizedState === "recovering"),
   };
 }
 

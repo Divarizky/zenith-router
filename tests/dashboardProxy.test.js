@@ -17,6 +17,7 @@ import {
   addProxyPool,
 } from "../src/db/index.js";
 import { setCustomExecutor } from "../src/executors/base.js";
+import { setWarpReadinessSnapshot, resetWarpReadinessSnapshot } from "../src/services/proxyPools.js";
 
 function form(fields) {
   const fd = new FormData();
@@ -483,4 +484,32 @@ test("Proxy list row - a name with quotes cannot break out of the edit handler",
   assert.strictEqual(captured.name, evil, "nama asli utuh kembali ke handler edit");
   assert.strictEqual(captured.id, 1, "id pool tetap angka");
   assert.strictEqual(typeof captured.active, "number");
+});
+
+test("GET /api/proxies/status and /dashboard/proxies render real-time WARP recovering state and polling script", async () => {
+  initDb(":memory:");
+  resetWarpReadinessSnapshot();
+  const warp = addProxyPool({ name: "warp-node-1", url: "http://127.0.0.1:3129" });
+  setWarpReadinessSnapshot({
+    fresh: true,
+    nodes: [
+      { node: 1, ready: false, recovering: true, state: "recovering", ipv6_prefix64: "2a09:bac5:42::/64", last_restart_ts: 1700000100 },
+    ],
+  });
+
+  const apiRes = await app.request("/api/proxies/status");
+  assert.strictEqual(apiRes.status, 200);
+  const payload = await apiRes.json();
+  assert.strictEqual(payload.ok, true);
+  assert.strictEqual(payload.pools.length, 1);
+  assert.strictEqual(payload.pools[0].id, warp.id);
+  assert.strictEqual(payload.pools[0].warpReadiness.state, "recovering");
+  assert.strictEqual(payload.pools[0].warpReadiness.ipv6Prefix64, "2a09:bac5:42::/64");
+
+  const html = await (await app.request("/dashboard/proxies")).text();
+  assert.match(html, /WARP: recovering/);
+  assert.match(html, /2a09:bac5:42::\/64/);
+  assert.match(html, /\/api\/proxies\/status/);
+  assert.match(html, /__zrSwapCleanups/);
+  resetWarpReadinessSnapshot();
 });

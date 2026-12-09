@@ -23,6 +23,7 @@ const {
   signalWarp429,
   dispatchProxyFailureSignal,
   isProxyPoolExhausted,
+  getProxyPoolExhaustedState,
   resetProxy429Debounce,
   resetProxyPoolExhausted,
   resetProxyRotateDebounce,
@@ -445,4 +446,23 @@ test("signalProxy429 clears gate only after an explicitly synchronous successful
 
   assert.equal(result.status, 200);
   assert.equal(getOpencodeGateState(key), null);
+});
+
+test("dispatchProxyFailureSignal sets 45s cooldown for WARP node when FreeUsageLimit lacks Retry-After", () => {
+  clearAll();
+  const pool = createProxyPool({
+    name: "warp-node-3",
+    url: "http://127.0.0.1:3131",
+    rotate_url: "http://127.0.0.1:8405/rotate",
+  });
+  const before = Date.now();
+  dispatchProxyFailureSignal(pool, {
+    model: "deepseek-v4.1-flash-free",
+    status: 429,
+    reason: "FreeUsageLimitError",
+  });
+  const ex = getProxyPoolExhaustedState(pool.id);
+  assert.ok(ex, "WARP pool should be marked exhausted");
+  assert.equal(ex.source, "warp-cooldown");
+  assert.ok(ex.until >= before + 44000 && ex.until <= before + 46000, `unexpected WARP cooldown: ${ex.until - before}ms`);
 });

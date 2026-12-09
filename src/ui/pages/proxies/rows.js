@@ -41,14 +41,36 @@ function renderProxyRow(pool, noAuthRotatingProviders = [], duplicateIds = new S
     : `<span class="pill">inactive</span>`;
 
   const boundBadge = `<span class="pill ${pool.accountCount > 0 ? "pill-info" : ""}">${pool.accountCount} bound (${pool.accountCount} akun)</span>`;
+  const nowMs = Date.now();
   const exhaustedState = pool.exhaustedState;
+  const remainingSec = exhaustedState && exhaustedState.until > nowMs
+    ? Math.max(1, Math.ceil((exhaustedState.until - nowMs) / 1000))
+    : 0;
   const exhaustedBadge =
-    exhaustedState && exhaustedState.until > Date.now()
-      ? `<span class="pill pill-warning" title="Kuota OpenCode cooldown dibuat ${fmtTestTime(exhaustedState.at)} WIB; WARP readiness tidak menghapusnya">kuota cooldown (sampai ${fmtTestTime(exhaustedState.until)} WIB &middot; ${escapeHtml(exhaustedState.source === "retry-after" ? "Retry-After" : "reset UTC")})</span>`
-      : "";
+    remainingSec > 0
+      ? `<span class="pill pill-warning" data-proxy-exhausted="${pool.id}" data-until="${exhaustedState.until}" title="Kuota OpenCode cooldown dibuat ${fmtTestTime(exhaustedState.at)} WIB">kuota cooldown (${remainingSec}s &middot; sampai ${fmtTestTime(exhaustedState.until)} WIB &middot; ${escapeHtml(exhaustedState.source === "retry-after" ? "Retry-After" : exhaustedState.source === "warp-cooldown" ? "WARP 45s" : "reset UTC")})</span>`
+      : `<span class="pill pill-warning" data-proxy-exhausted="${pool.id}" style="display:none;"></span>`;
   const warpReadiness = pool.warpReadiness;
-  const warpReadinessBadge = /^warp-node-\d+$/i.test(String(pool.name || "")) && warpReadiness
-    ? `<span class="pill ${warpReadiness.state === "ready" ? "pill-success" : warpReadiness.state === "degraded" ? "pill-warning" : ""}" title="Kesehatan koneksi WARP; tidak sama dengan status kuota OpenCode">WARP: ${escapeHtml(warpReadiness.state)}</span>`
+  const isWarpCard = /^warp-node-\d+$/i.test(String(pool.name || ""));
+  const warpState = warpReadiness?.state || "unknown";
+  const warpPillClass = warpState === "ready"
+    ? "pill-success"
+    : warpState === "recovering"
+      ? "pill-accent"
+      : warpState === "degraded"
+        ? "pill-warning"
+        : "";
+  const warpTitle = warpState === "degraded" && warpReadiness?.lastError
+    ? `WARP degraded: ${warpReadiness.lastError}`
+    : "Status koneksi node WARP secara real-time";
+  const warpErrorSuffix = warpState === "degraded" && warpReadiness?.lastError
+    ? ` &middot; ${escapeHtml(String(warpReadiness.lastError))}`
+    : "";
+  const warpPrefixSuffix = warpReadiness?.ipv6Prefix64
+    ? ` &middot; <code>${escapeHtml(String(warpReadiness.ipv6Prefix64))}</code>`
+    : "";
+  const warpReadinessBadge = isWarpCard && warpReadiness
+    ? `<span class="pill ${warpPillClass}" data-proxy-warp="${pool.id}" title="${escapeHtml(warpTitle)}">WARP: ${escapeHtml(warpState)}${warpErrorSuffix}${warpPrefixSuffix}</span>`
     : "";
   const kindBadge =
     pool.kind === "gateway"
@@ -151,13 +173,13 @@ function renderProxyRow(pool, noAuthRotatingProviders = [], duplicateIds = new S
         <div class="proxy-telemetry-ledger proxy-meta-line">
           <div class="proxy-ledger-cell proxy-ledger-exit-ip">
             <span class="proxy-ledger-label">TELEMETRI EXIT IP</span>
-            <div class="proxy-ledger-val">
+            <div class="proxy-ledger-val" data-proxy-egress="${pool.id}">
               ${renderEgressIpLine(pool, duplicateIds)}
             </div>
           </div>
           <div class="proxy-ledger-cell proxy-ledger-last-test">
             <span class="proxy-ledger-label">STATUS UJI TERAKHIR</span>
-            <div class="proxy-ledger-val">
+            <div class="proxy-ledger-val" data-proxy-test="${pool.id}">
               ${testDetail}
             </div>
           </div>

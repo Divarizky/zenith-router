@@ -5,6 +5,7 @@ import { recordUsage } from "../src/services/usage.js";
 import { setCustomQuotaFetcher } from "../src/services/quota.js";
 import { getSetting, setSetting } from "../src/services/settings.js";
 import { app } from "../src/index.js";
+import { clearConsoleLogs, getConsoleLogs } from "../src/services/logger.js";
 
 function form(fields) {
   const body = new FormData();
@@ -197,6 +198,80 @@ test("POST /dashboard/quota/sync/all - refreshes every linked provider quota", a
     assert.ok(html.includes("Kuota semua akun tertaut berhasil disegarkan"));
     assert.ok(html.includes("Auto setiap 15 menit"), "auto-sync cadence is shown");
   } finally {
+    setCustomQuotaFetcher(null);
+  }
+});
+
+test("POST /dashboard/quota/sync/all - keeps failed sync diagnostics out of terminal", async () => {
+  initDb(":memory:");
+  addConnection({
+    provider: "glm",
+    name: "GLM Bulk Failure",
+    credentials: { api_key: "k1" },
+  });
+  setCustomQuotaFetcher(async () => { throw new Error("bulk quota failure"); });
+  const originalWarn = console.warn;
+  let terminalWarnings = 0;
+  console.warn = () => { terminalWarnings++; };
+
+  try {
+    clearConsoleLogs();
+    const res = await app.request("/dashboard/quota/sync/all", { method: "POST" });
+    assert.strictEqual(res.status, 302);
+    assert.strictEqual(res.headers.get("location"), "/dashboard/usage?synced=1");
+    assert.strictEqual(terminalWarnings, 0);
+    assert.ok(getConsoleLogs().some((line) => line.includes("bulk quota failure")));
+  } finally {
+    console.warn = originalWarn;
+    setCustomQuotaFetcher(null);
+  }
+});
+
+test("POST /dashboard/quota/sync - refreshes one account without terminal error output", async () => {
+  initDb(":memory:");
+  const conn = addConnection({
+    provider: "glm",
+    name: "GLM Form",
+    credentials: { api_key: "k1" },
+  });
+  setCustomQuotaFetcher(async () => ({ remaining: 24, unit: "tokens", is_exhausted: false }));
+  const originalError = console.error;
+  let terminalErrors = 0;
+  console.error = () => { terminalErrors++; };
+
+  try {
+    clearConsoleLogs();
+    const res = await app.request("/dashboard/quota/sync", { method: "POST", body: form({ id: conn.id }) });
+    assert.strictEqual(res.status, 302);
+    assert.strictEqual(res.headers.get("location"), "/dashboard/usage?synced=1");
+    assert.strictEqual((await app.request("/api/quota").then((r) => r.json()))[0].quota.remaining, 24);
+    assert.strictEqual(terminalErrors, 0);
+  } finally {
+    console.error = originalError;
+    setCustomQuotaFetcher(null);
+  }
+});
+
+test("POST /dashboard/quota/sync - sends failures to dashboard logs, not terminal", async () => {
+  initDb(":memory:");
+  const conn = addConnection({
+    provider: "glm",
+    name: "GLM Failing Form",
+    credentials: { api_key: "k1" },
+  });
+  setCustomQuotaFetcher(async () => { throw new Error("quota form failure"); });
+  const originalError = console.error;
+  let terminalErrors = 0;
+  console.error = () => { terminalErrors++; };
+
+  try {
+    clearConsoleLogs();
+    const res = await app.request("/dashboard/quota/sync", { method: "POST", body: form({ id: conn.id }) });
+    assert.strictEqual(res.status, 302);
+    assert.strictEqual(terminalErrors, 0);
+    assert.ok(getConsoleLogs().some((line) => line.includes("quota form failure")));
+  } finally {
+    console.error = originalError;
     setCustomQuotaFetcher(null);
   }
 });

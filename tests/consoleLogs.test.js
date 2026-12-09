@@ -6,6 +6,7 @@ import {
   getConsoleLogs,
   clearConsoleLogs,
   captureLine,
+  setTerminalOutputSuppressed,
   getConsoleEmitter,
   parseConsoleLogLine,
 } from "../src/services/logger.js";
@@ -136,6 +137,24 @@ test("console logs service - captures lines and notifies emitter", async () => {
   const linesPayload = { type: "lines", lines: emittedLines };
   assert.strictEqual(linesPayload.type, "lines");
   assert.ok(Array.isArray(linesPayload.lines));
+});
+
+test("console logs service - suppresses terminal output while preserving dashboard capture", () => {
+  initConsoleLogCapture();
+  clearConsoleLogs();
+  const originalWrite = process.stdout.write;
+  let terminalPrints = 0;
+  process.stdout.write = (...args) => { terminalPrints++; return true; };
+
+  try {
+    setTerminalOutputSuppressed(true);
+    console.log("background server log");
+    assert.strictEqual(terminalPrints, 0);
+    assert.ok(getConsoleLogs().some((line) => line.includes("background server log")));
+  } finally {
+    setTerminalOutputSuppressed(false);
+    process.stdout.write = originalWrite;
+  }
 });
 
 test("GET /dashboard - includes robust console logs SSE parser and badge styles", async () => {

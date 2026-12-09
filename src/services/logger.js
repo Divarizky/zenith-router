@@ -14,11 +14,13 @@ if (!global._zenithLogBufferState) {
     emitter: new EventEmitter(),
     pendingLines: [],
     flushTimer: null,
+    terminalOutputSuppressed: false,
   };
   global._zenithLogBufferState.emitter.setMaxListeners(100);
 }
 
 const state = global._zenithLogBufferState;
+state.terminalOutputSuppressed = Boolean(state.terminalOutputSuppressed);
 
 function stripAnsi(str) {
   return typeof str === "string" ? str.replace(ANSI_RE, "") : String(str);
@@ -92,7 +94,7 @@ export function initConsoleLogCapture() {
           capturing = false;
         }
       }
-      state.originals[level]?.apply(console, args);
+      if (!state.terminalOutputSuppressed) state.originals[level]?.apply(console, args);
     };
   }
 
@@ -111,6 +113,15 @@ export function captureLine(text, level = "log") {
   try {
     appendLine(level, [String(text)]);
   } catch {}
+}
+
+/**
+ * Keep captured server logs in the dashboard while an interactive foreground
+ * menu owns the terminal. Menu rendering uses direct stdout writes so it is
+ * not affected by this switch.
+ */
+export function setTerminalOutputSuppressed(suppressed) {
+  state.terminalOutputSuppressed = Boolean(suppressed);
 }
 
 export function getConsoleLogs() {

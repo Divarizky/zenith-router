@@ -31,6 +31,7 @@ import {
   clearConsoleLogs,
   getConsoleEmitter,
   captureLine,
+  logQuiet,
 } from "./services/logger.js";
 import { renderOverviewPage } from "./ui/pages/overview.js";
 import {
@@ -403,9 +404,9 @@ app.post("/dashboard/quota/sync", handleSyncQuotaForm);
 // Manual counterpart of the auto-sync job: refresh every linked provider at once.
 app.post("/dashboard/quota/sync/all", async (c) => {
   try {
-    await syncAllQuotas({ minAgeMs: 0, includeAcp: "active", allowUsageCommand: true });
+    await syncAllQuotas({ minAgeMs: 0, quiet: true, includeAcp: "active", allowUsageCommand: true });
   } catch (err) {
-    console.error("[zenith] Quota bulk sync failed:", err.message);
+    logQuiet(`[zenith] Quota bulk sync failed: ${err.message}`, "error");
   }
   return c.redirect("/dashboard/usage?synced=1");
 });

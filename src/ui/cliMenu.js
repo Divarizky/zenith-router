@@ -1,5 +1,6 @@
 import readline from "node:readline";
 import { spawn } from "node:child_process";
+import { setTerminalOutputSuppressed } from "../services/logger.js";
 
 const BOLD = "\x1b[1m";
 const DIM = "\x1b[2m";
@@ -33,29 +34,41 @@ function selectMenu(title, subtitle, items) {
     let selected = 0;
     let active = true;
 
+    let rawModeEnabled = false;
     try {
       readline.emitKeypressEvents(process.stdin);
       process.stdin.setRawMode(true);
+      rawModeEnabled = true;
       process.stdin.setEncoding("utf8");
       process.stdin.resume();
+      setTerminalOutputSuppressed(true);
     } catch {
+      if (rawModeEnabled) {
+        try {
+          process.stdin.setRawMode(false);
+        } catch {}
+      }
+      setTerminalOutputSuppressed(false);
       resolve(-1);
       return;
     }
 
     const render = () => {
       if (!active) return;
-      process.stdout.write("\x1b[2J\x1b[H");
       const width = Math.min(process.stdout.columns || 40, 44);
-      console.log(`\n${DIM}${"=".repeat(width)}${RESET}`);
-      console.log(`  ${BOLD}${title}${RESET}`);
-      if (subtitle) console.log(`  ${DIM}${subtitle}${RESET}`);
-      console.log(`${DIM}${"=".repeat(width)}${RESET}\n`);
-      items.forEach((item, i) => {
-        if (i === selected) console.log(` ${REVERSE}${BOLD}> ${item.label}${RESET}`);
-        else console.log(`   ${item.label}`);
-      });
-      console.log(`\n${DIM}Arrow up/down + Enter, Esc untuk lanjut background${RESET}`);
+      const lines = [
+        `\n${DIM}${"=".repeat(width)}${RESET}`,
+        `  ${BOLD}${title}${RESET}`,
+        ...(subtitle ? [`  ${DIM}${subtitle}${RESET}`] : []),
+        `${DIM}${"=".repeat(width)}${RESET}\n`,
+        ...items.map((item, i) => i === selected
+          ? ` ${REVERSE}${BOLD}> ${item.label}${RESET}`
+          : `   ${item.label}`),
+        `\n${DIM}Arrow up/down + Enter, Esc untuk lanjut background${RESET}\n`,
+      ];
+      // Bypass console.log: the logger suppresses server output while raw mode
+      // is active, but the menu itself must still render.
+      process.stdout.write("\x1b[2J\x1b[H" + lines.join("\n"));
     };
 
     const done = (value) => {
@@ -65,6 +78,7 @@ function selectMenu(title, subtitle, items) {
       try {
         process.stdin.setRawMode(false);
       } catch {}
+      setTerminalOutputSuppressed(false);
       resolve(value);
     };
 

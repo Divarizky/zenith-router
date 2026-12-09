@@ -298,16 +298,16 @@ export async function handleSyncQuotaForm(c) {
         await syncAntigravityAcpAccountEmail(acpAccountId).catch(() => null);
       }
     } catch (err) {
-      console.error(`[zenith] ACP Quota sync failed for account ${acpAccountId}:`, err.message);
+      logQuiet(`[zenith] ACP Quota sync failed for account ${acpAccountId}: ${err.message}`, "error");
     }
   } else {
     const id = Number(body.id);
     const connection = getConnections().find((x) => x.id === id);
     if (connection) {
       try {
-        await syncProviderQuota(connection);
+        await syncProviderQuota(connection, { quiet: true });
       } catch (err) {
-        console.error(`[zenith] Quota sync failed for connection #${id}:`, err.message);
+        logQuiet(`[zenith] Quota sync failed for connection #${id}: ${err.message}`, "error");
       }
     }
   }

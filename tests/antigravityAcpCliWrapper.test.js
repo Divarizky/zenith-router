@@ -127,6 +127,55 @@ test("syncs global skills, plugins, hooks.json, AGENTS.md, and .agents into isol
   }
 });
 
+test("symlinks per-plugin when isolated plugins dir already exists and merges config.json plugins", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "agy-sync-plugins-"));
+  try {
+    const realHome = path.join(tmp, "real");
+    const isoHome = path.join(tmp, "iso");
+    mkdirSync(path.join(realHome, ".gemini", "config", "plugins", "agy-fast"), { recursive: true });
+    mkdirSync(path.join(realHome, ".gemini", "config", "plugins", "flutter"), { recursive: true });
+    writeFileSync(
+      path.join(realHome, ".gemini", "config", "config.json"),
+      JSON.stringify({
+        plugins: {
+          "agy-fast": { enabled: true },
+          flutter: { installedFrom: { id: "official/flutter", version: "1.0.7" } },
+        },
+      }),
+    );
+
+    mkdirSync(path.join(isoHome, ".gemini", "config", "plugins"), { recursive: true });
+    writeFileSync(
+      path.join(isoHome, ".gemini", "config", "config.json"),
+      JSON.stringify({
+        plugins: {
+          swarm: { enabled: true },
+        },
+      }),
+    );
+
+    syncAgyGlobalConfig(isoHome, realHome);
+
+    assert.equal(
+      readlinkSync(path.join(isoHome, ".gemini", "config", "plugins", "agy-fast")),
+      path.join(realHome, ".gemini", "config", "plugins", "agy-fast"),
+    );
+    assert.equal(
+      readlinkSync(path.join(isoHome, ".gemini", "config", "plugins", "flutter")),
+      path.join(realHome, ".gemini", "config", "plugins", "flutter"),
+    );
+
+    const mergedConfig = JSON.parse(
+      readFileSync(path.join(isoHome, ".gemini", "config", "config.json"), "utf8"),
+    );
+    assert.deepEqual(mergedConfig.plugins.swarm, { enabled: true });
+    assert.deepEqual(mergedConfig.plugins["agy-fast"], { enabled: true });
+    assert.equal(mergedConfig.plugins.flutter.installedFrom.version, "1.0.7");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("passes native arguments with default --dangerously-skip-permissions and spawn options, returning child exit code", async () => {
   const { deps, writes } = fixture();
   const result = await runAgyWrapper(["-p", "hello", "--model", "gemini", "--output-format", "json"], deps);

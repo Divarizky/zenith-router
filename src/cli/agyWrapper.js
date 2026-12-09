@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readlinkSync, symlinkSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawn as nodeSpawn } from "node:child_process";
 import { initDb } from "../db/index.js";
@@ -88,19 +88,76 @@ function linkIfMissingOrSymlink(source, target) {
   symlinkSync(source, target);
 }
 
+function syncPluginsPerEntry(realPluginsDir, isoPluginsDir) {
+  if (!existsSync(realPluginsDir) || !existsSync(isoPluginsDir)) return;
+  let st;
+  try {
+    st = lstatSync(isoPluginsDir);
+  } catch {
+    return;
+  }
+  if (st.isSymbolicLink() || !st.isDirectory()) return;
+
+  for (const entry of readdirSync(realPluginsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    try {
+      linkIfMissingOrSymlink(
+        path.join(realPluginsDir, entry.name),
+        path.join(isoPluginsDir, entry.name),
+      );
+    } catch {}
+  }
+}
+
+function mergePluginsConfig(realConfigPath, isoConfigPath) {
+  if (!existsSync(realConfigPath)) return;
+  let realConfig;
+  try {
+    realConfig = JSON.parse(readFileSync(realConfigPath, "utf8"));
+  } catch {
+    return;
+  }
+  if (!realConfig?.plugins || typeof realConfig.plugins !== "object") return;
+
+  let isoConfig = {};
+  if (existsSync(isoConfigPath)) {
+    try {
+      isoConfig = JSON.parse(readFileSync(isoConfigPath, "utf8"));
+    } catch {
+      return;
+    }
+  }
+
+  const existingPlugins =
+    isoConfig.plugins && typeof isoConfig.plugins === "object" ? isoConfig.plugins : {};
+  const mergedPlugins = { ...realConfig.plugins, ...existingPlugins };
+  if (JSON.stringify(existingPlugins) === JSON.stringify(mergedPlugins)) return;
+
+  mkdirSync(path.dirname(isoConfigPath), { recursive: true });
+  writeFileSync(isoConfigPath, `${JSON.stringify({ ...isoConfig, plugins: mergedPlugins }, null, 2)}\n`, "utf8");
+}
+
 export function syncAgyGlobalConfig(isolatedHome, realHome) {
   if (!isolatedHome || !realHome || isolatedHome === realHome) return;
   if (!existsSync(isolatedHome) || !existsSync(realHome)) return;
+  const realGeminiConfig = path.join(realHome, ".gemini", "config");
+  const isoGeminiConfig = path.join(isolatedHome, ".gemini", "config");
   const links = [
-    [path.join(realHome, ".gemini", "config", "skills"), path.join(isolatedHome, ".gemini", "config", "skills")],
-    [path.join(realHome, ".gemini", "config", "plugins"), path.join(isolatedHome, ".gemini", "config", "plugins")],
-    [path.join(realHome, ".gemini", "config", "hooks.json"), path.join(isolatedHome, ".gemini", "config", "hooks.json")],
-    [path.join(realHome, ".gemini", "config", "AGENTS.md"), path.join(isolatedHome, ".gemini", "config", "AGENTS.md")],
+    [path.join(realGeminiConfig, "skills"), path.join(isoGeminiConfig, "skills")],
+    [path.join(realGeminiConfig, "plugins"), path.join(isoGeminiConfig, "plugins")],
+    [path.join(realGeminiConfig, "hooks.json"), path.join(isoGeminiConfig, "hooks.json")],
+    [path.join(realGeminiConfig, "AGENTS.md"), path.join(isoGeminiConfig, "AGENTS.md")],
     [path.join(realHome, ".agents"), path.join(isolatedHome, ".agents")],
   ];
   for (const [src, dst] of links) {
     try { linkIfMissingOrSymlink(src, dst); } catch {}
   }
+  try {
+    syncPluginsPerEntry(path.join(realGeminiConfig, "plugins"), path.join(isoGeminiConfig, "plugins"));
+  } catch {}
+  try {
+    mergePluginsConfig(path.join(realGeminiConfig, "config.json"), path.join(isoGeminiConfig, "config.json"));
+  } catch {}
 }
 
 function spawnAndWait(binary, args, options, spawn) {

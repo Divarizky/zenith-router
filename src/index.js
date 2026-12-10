@@ -402,14 +402,17 @@ app.get("/api/topology/active", (c) =>
 );
 app.post("/dashboard/quota/sync", handleSyncQuotaForm);
 // Manual counterpart of the auto-sync job: refresh every linked provider at once.
-app.post("/dashboard/quota/sync/all", async (c) => {
-  try {
-    await syncAllQuotas({ minAgeMs: 0, quiet: true, includeAcp: "active", allowUsageCommand: true });
-  } catch (err) {
-    logQuiet(`[zenith] Quota bulk sync failed: ${err.message}`, "error");
-  }
-  return c.redirect("/dashboard/usage?synced=1");
-});
+export function createSyncAllQuotasHandler(sync = syncAllQuotas) {
+  return async (c) => {
+    try {
+      await sync({ minAgeMs: 0, quiet: true, includeAcp: "all", allowUsageCommand: true });
+    } catch (err) {
+      logQuiet(`[zenith] Quota bulk sync failed: ${err.message}`, "error");
+    }
+    return c.redirect("/dashboard/usage?synced=1");
+  };
+}
+app.post("/dashboard/quota/sync/all", createSyncAllQuotasHandler());
 
 // Console Logs API
 app.get("/api/console-logs", (c) => c.json({ logs: getConsoleLogs() }));

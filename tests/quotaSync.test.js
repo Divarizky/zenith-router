@@ -9,7 +9,7 @@ import {
   startQuotaSyncScheduler,
   stopQuotaSyncScheduler,
 } from "../src/services/quotaSync.js";
-import { app } from "../src/index.js";
+import { app, createSyncAllQuotasHandler } from "../src/index.js";
 import {
   setAntigravityAcpProfiles,
   resetAntigravityAcpRuntimeStateForTests,
@@ -157,6 +157,31 @@ test("quotaSync - minAgeMs skips an ACP account with a fresh quota snapshot", as
     allowUsageCommand: true,
   });
   assert.deepEqual(result, {}, "fresh ACP quota must not be probed again during cooldown");
+});
+
+test("quotaSync - SYNC ALL includes every enabled ACP account", async () => {
+  initDb(":memory:");
+  resetAntigravityAcpRuntimeStateForTests();
+  resetAntigravityAcpPolicyForTests();
+  clearAntigravityAcpQuotaCacheForTests();
+  const activeId = "c".repeat(32);
+  const otherId = "d".repeat(32);
+  await setAntigravityAcpProfiles([
+    { id: activeId, name: "Active ACP", enabled: true },
+    { id: otherId, name: "Other ACP", enabled: true },
+  ]);
+  assert.equal(setActiveAntigravityAcpAccount(activeId), true);
+
+  let options = null;
+  const response = await createSyncAllQuotasHandler(async (received) => {
+    options = received;
+    return {};
+  })({ redirect: (location) => new Response(null, { status: 302, headers: { location } }) });
+
+  assert.equal(response.status, 302);
+  assert.equal(options.includeAcp, "all");
+  assert.equal(options.minAgeMs, 0);
+  assert.equal(options.allowUsageCommand, true);
 });
 
 test("quotaSync - scheduler off via env, runs first pass on start, stop clears timer", async () => {

@@ -24,8 +24,9 @@ import { routeRequest } from "./route.js";
 import { clientSession } from "./session.js";
 import { createTransformStream } from "../translator/index.js";
 import { recordUsage, createUsageTapStream } from "../services/usage.js";
-import { guardStream } from "../services/streamGuard.js";
+import { guardStream, streamErrorFrame } from "../services/streamGuard.js";
 import { recordStreamRateLimitCooldown } from "../services/fallback.js";
+import { readErrorText } from "../utils/errorBody.js";
 import { getSetting } from "../services/settings.js";
 import { dlpModeFrom, scanForSecrets, redactSecrets } from "../services/dlp.js";
 import { captureLine } from "../services/logger.js";
@@ -53,6 +54,94 @@ function encodeAccountHeader(name) {
   // ASCII printable tetap apa adanya (email tidak berubah); hanya karakter
   // di luar rentang itu, termasuk '%', yang di-percent-encode.
   return text.replace(/[^\x20-\x7e]|%/gu, (ch) => encodeURIComponent(ch));
+}
+
+const sseEncoder = new TextEncoder();
+
+function reasoningSseFrame(requestId, model, line) {
+  const chunk = {
+    id: requestId,
+    object: "chat.completion.chunk",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [
+      {
+        index: 0,
+        delta: { reasoning_content: `${line}\n` },
+        finish_reason: null,
+      },
+    ],
+  };
+  return `data: ${JSON.stringify(chunk)}\n\n`;
+}
+
+function recordFailedOpencodeUsage(routed, { body, spec, c }) {
+  if (routed.provider?.id === "opencode" || (typeof body?.model === "string" && body.model.startsWith("opencode/"))) {
+    const estTokens = spec.estimateInputTokens ? spec.estimateInputTokens(body) : 0;
+    queueMicrotask(() => {
+      recordUsage({
+        connectionId: routed.connection?.id || null,
+        apiKeyId: c.get("apiKeyId") || null,
+        provider: "opencode",
+        comboName: routed.comboName || null,
+        fallbackFrom: routed.fallbackFrom || null,
+        model: routed.targetModel || body?.model || "unknown",
+        inputTokens: estTokens,
+        outputTokens: 0,
+        durationMs: Date.now() - (routed.startTime || Date.now()),
+      });
+    });
+  }
+}
+
+function buildGuardedStreamResponse(routed, { c, spec, body, session, apiKeyId, requestId }) {
+  const { provider, targetModel, targetFormat, upstreamRes, connection, startTime, comboName, fallbackFrom, toolNames } = routed;
+  let responseStream = upstreamRes.body;
+  // Same format means the body passed through untouched, so the stream is
+  // already the client's protocol and only needs the usage tap.
+  if (targetFormat !== spec.sourceFormat) {
+    responseStream = responseStream.pipeThrough(
+      createTransformStream(targetFormat, spec.sourceFormat, targetModel, { ...spec.transformOptions(body), toolNames })
+    );
+  }
+
+  responseStream = responseStream.pipeThrough(
+    createUsageTapStream({
+      connectionId: connection?.id,
+      apiKeyId,
+      provider: provider?.id,
+      comboName,
+      fallbackFrom,
+      model: targetModel,
+      startTime,
+      estimatedInputTokens: spec.estimateInputTokens(body),
+      promptCacheKey:
+        upstreamRes?.headers?.get?.("x-zenith-prompt-cache-key") ||
+        upstreamRes?._promptCacheKey ||
+        body?.prompt_cache_key ||
+        (session.source === "header" ? session.key : null) ||
+        null,
+    })
+  );
+
+  const streamHeaders = {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Zenith-Request-Id": requestId,
+  };
+  if (connection?.name) {
+    streamHeaders["X-Zenith-Account"] = encodeAccountHeader(connection.name);
+  }
+  return guardStream(
+    new Response(responseStream, { status: 200, headers: streamHeaders }),
+    {
+      signal: c.req.raw.signal,
+      label: `${provider?.id || "upstream"} ${targetModel}`,
+      format: spec.streamFormat,
+      onError: ({ event }) => recordStreamRateLimitCooldown(connection, provider, targetModel, event),
+    }
+  );
 }
 
 /** Error envelope for the OpenAI-shaped clients. */
@@ -172,7 +261,62 @@ export async function relayClientRequest(c, spec) {
     if (intercepted) return intercepted;
 
     const session = clientSession({ header: (n) => c.req.header(n), body, apiKeyId: c.get("apiKeyId") });
-    const routed = await routeRequest({
+    const canEmitSseStatus = Boolean(body.stream && spec.streamFormat === "openai");
+    let streamOpened = false;
+    let streamClosed = false;
+    let streamController = null;
+    let resolveLazyResponse = null;
+    const lazyResponsePromise = canEmitSseStatus
+      ? new Promise((resolve) => {
+          resolveLazyResponse = resolve;
+        })
+      : null;
+
+    const safeEnqueue = (text) => {
+      if (streamClosed || !streamController) return;
+      try {
+        streamController.enqueue(sseEncoder.encode(text));
+      } catch {}
+    };
+
+    const closeLazyStream = () => {
+      if (streamClosed || !streamController) return;
+      streamClosed = true;
+      try {
+        streamController.close();
+      } catch {}
+    };
+
+    const onStatus = canEmitSseStatus
+      ? (line) => {
+          if (!line || streamClosed) return;
+          if (!streamOpened) {
+            streamOpened = true;
+            const sseBody = new ReadableStream({
+              start(controller) {
+                streamController = controller;
+              },
+              cancel() {
+                streamClosed = true;
+              },
+            });
+            resolveLazyResponse(
+              new Response(sseBody, {
+                status: 200,
+                headers: {
+                  "Content-Type": "text/event-stream; charset=utf-8",
+                  "Cache-Control": "no-cache",
+                  "Connection": "keep-alive",
+                  "X-Zenith-Request-Id": requestId,
+                },
+              })
+            );
+          }
+          safeEnqueue(reasoningSseFrame(requestId, body.model, line));
+        }
+      : undefined;
+
+    const routePromise = routeRequest({
       model: body.model,
       body,
       noFailover: wantsNoFailover(c),
@@ -189,82 +333,108 @@ export async function relayClientRequest(c, spec) {
       sessionApiKeyId: c.get("apiKeyId") ?? null,
       sessionPromptCacheKey: session.promptCacheKey === true,
       requestId,
+      onStatus,
     });
+
+    let routed;
+    if (canEmitSseStatus) {
+      const first = await Promise.race([
+        lazyResponsePromise.then((response) => ({ type: "lazy_sse", response })),
+        routePromise.then((result) => ({ type: "routed", routed: result })),
+      ]);
+
+      if (first.type === "lazy_sse") {
+        routePromise.then(
+          async (settled) => {
+            if (streamClosed) return;
+            if (settled.notFound) {
+              safeEnqueue(`data: ${JSON.stringify(spec.envelope.notFound(body.model))}\n\n`);
+              closeLazyStream();
+              return;
+            }
+            if (!settled.ok) {
+              recordFailedOpencodeUsage(settled, { body, spec, c });
+              let detail = "";
+              try {
+                const raw = await readErrorText(settled.response);
+                if (raw) {
+                  try {
+                    const parsed = JSON.parse(raw);
+                    detail = parsed?.error?.message || parsed?.message || raw.slice(0, 300);
+                  } catch {
+                    detail = raw.slice(0, 300);
+                  }
+                }
+              } catch {}
+              const msg = detail
+                ? `All OpenCode proxy nodes and fallbacks were exhausted. ${detail}`
+                : "All OpenCode proxy nodes and fallbacks were exhausted.";
+              safeEnqueue(`data: ${JSON.stringify({ error: { message: msg, type: "upstream_error", code: "upstream_exhausted" } })}\n\n`);
+              closeLazyStream();
+              return;
+            }
+
+            const via = settled.proxyEntry?.name || settled.proxyEntry?.url || `${settled.provider?.id || "upstream"}/${settled.targetModel}`;
+            safeEnqueue(reasoningSseFrame(requestId, body.model, `[zenith] connected via ${via}, streaming response...`));
+            const guarded = buildGuardedStreamResponse(settled, {
+              c,
+              spec,
+              body,
+              session,
+              apiKeyId: c.get("apiKeyId") || null,
+              requestId,
+            });
+            const reader = guarded.body.getReader();
+            try {
+              while (!streamClosed) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value) {
+                  try {
+                    streamController.enqueue(value);
+                  } catch {
+                    break;
+                  }
+                }
+              }
+            } catch (err) {
+              if (!c.req.raw.signal?.aborted) {
+                safeEnqueue(streamErrorFrame(spec.streamFormat, err));
+              }
+            } finally {
+              await reader.cancel().catch(() => {});
+              closeLazyStream();
+            }
+          },
+          (err) => {
+            if (!streamClosed) {
+              safeEnqueue(streamErrorFrame(spec.streamFormat, err));
+              closeLazyStream();
+            }
+          }
+        );
+        return first.response;
+      }
+
+      routed = first.routed;
+    } else {
+      routed = await routePromise;
+    }
 
     if (routed.notFound) {
       return c.json(spec.envelope.notFound(body.model), 404);
     }
 
     if (!routed.ok) {
-      if (routed.provider?.id === "opencode" || (typeof body?.model === "string" && body.model.startsWith("opencode/"))) {
-        const estTokens = spec.estimateInputTokens ? spec.estimateInputTokens(body) : 0;
-        queueMicrotask(() => {
-          recordUsage({
-            connectionId: routed.connection?.id || null,
-            apiKeyId: c.get("apiKeyId") || null,
-            provider: "opencode",
-            comboName: routed.comboName || null,
-            fallbackFrom: routed.fallbackFrom || null,
-            model: routed.targetModel || body?.model || "unknown",
-            inputTokens: estTokens,
-            outputTokens: 0,
-            durationMs: Date.now() - (routed.startTime || Date.now()),
-          });
-        });
-      }
+      recordFailedOpencodeUsage(routed, { body, spec, c });
       return withRequestId(routed.response, requestId);
     }
 
-    const { provider, targetModel, targetFormat, upstreamRes, connection, startTime, comboName, fallbackFrom, toolNames, tokenSaverStats } = routed;
+    const { provider, targetModel, targetFormat, upstreamRes, connection, startTime, comboName, fallbackFrom, toolNames } = routed;
     const apiKeyId = c.get("apiKeyId") || null;
 
     if (body.stream) {
-      let responseStream = upstreamRes.body;
-      // Same format means the body passed through untouched, so the stream is
-      // already the client's protocol and only needs the usage tap.
-      if (targetFormat !== spec.sourceFormat) {
-        responseStream = responseStream.pipeThrough(
-          createTransformStream(targetFormat, spec.sourceFormat, targetModel, { ...spec.transformOptions(body), toolNames })
-        );
-      }
-
-      responseStream = responseStream.pipeThrough(
-        createUsageTapStream({
-          connectionId: connection?.id,
-          apiKeyId,
-          provider: provider?.id,
-          comboName,
-          fallbackFrom,
-          model: targetModel,
-          startTime,
-          estimatedInputTokens: spec.estimateInputTokens(body),
-          promptCacheKey:
-            upstreamRes?.headers?.get?.("x-zenith-prompt-cache-key") ||
-            upstreamRes?._promptCacheKey ||
-            body?.prompt_cache_key ||
-            (session.source === "header" ? session.key : null) ||
-            null,
-        })
-      );
-
-      const streamHeaders = {
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache",
-        "Connection": "keep-alive",
-        "X-Zenith-Request-Id": requestId,
-      };
-      if (connection?.name) {
-        streamHeaders["X-Zenith-Account"] = encodeAccountHeader(connection.name);
-      }
-      return guardStream(
-        new Response(responseStream, { status: 200, headers: streamHeaders }),
-        {
-          signal: c.req.raw.signal,
-          label: `${provider?.id || "upstream"} ${targetModel}`,
-          format: spec.streamFormat,
-          onError: ({ event }) => recordStreamRateLimitCooldown(connection, provider, targetModel, event),
-        }
-      );
+      return buildGuardedStreamResponse(routed, { c, spec, body, session, apiKeyId, requestId });
     }
 
     const { data, usage } = await spec.finalize({ upstreamRes, targetFormat, targetModel, body, toolNames });

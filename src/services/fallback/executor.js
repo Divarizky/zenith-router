@@ -90,6 +90,23 @@ function nextFallbackRequestId() {
 
 export const MAX_REQUEST_DISPATCHES = 3;
 export const REQUEST_DEADLINE_MS = 300000;
+export const OPENCODE_WARP_ROTATE_WAIT_MS = 4000;
+
+function abortableSleep(ms, signal) {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) return Promise.reject(signal.reason || new DOMException("Aborted", "AbortError"));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
 
 /** Penghitung kiriman bersama; `spend` mencatat, `remaining` menyisakan kuota. */
 export function createDispatchBudget(limit, deadlineAt = Date.now() + REQUEST_DEADLINE_MS) {
@@ -135,6 +152,8 @@ export async function executeWithFallback({
   requestId = null,
   noFailover = false,
   requireProxyChain = false,
+  onStatus = null,
+  warpRotateWaitMs = OPENCODE_WARP_ROTATE_WAIT_MS,
 }) {
   const modelId = targetModel || upstreamPayload?.model || "";
   // One client request = one attempt budget. Retries inside it reuse the id.
@@ -255,9 +274,7 @@ export async function executeWithFallback({
   if (scopedPolicy && requireProxy && rotationEntries.length === 0) {
     return { ok: false, response: new Response(JSON.stringify({ error: { code: "proxy_required", message: "OpenCode requires an active scoped proxy." } }), { status: 503, headers: { "content-type": "application/json" } }) };
   }
-  const rotationProxies = rotationEntries.map((e) => e.url);
-  const maxAttempts =
-    rotationEntries.length > 0 ? rotationEntries.length : Math.max(1, available.length);
+  let currentEntries = rotationEntries;
   let lastFailureResponse = null;
   let hybridProtonBlocked = false;
   // Same-account retries spent on a soft 429.
@@ -266,9 +283,36 @@ export async function executeWithFallback({
   let retryConnection = null;
   // Anggaran dispatch bersama: setiap kiriman nyata ke upstream (akun, retry
   // transport di executor) menghitung ke sini. Mencegah ledakan 2 x akun.
-  const dispatchBudget = createDispatchBudget(MAX_REQUEST_DISPATCHES);
+  // OpenCode sweeps all eligible proxy pools and may re-plan once after WARP wait.
+  const initialBudgetLimit =
+    provider.id === "opencode" && rotationEntries.length > 0
+      ? Math.max(MAX_REQUEST_DISPATCHES, rotationEntries.length * 2 + 4)
+      : MAX_REQUEST_DISPATCHES;
+  const dispatchBudget = createDispatchBudget(initialBudgetLimit);
+  let hasDoneWarpWait = false;
+
+  for (let pass = 0; pass < 2; pass++) {
+    const passProxies = currentEntries.map((e) => e.url);
+    const maxAttempts =
+      currentEntries.length > 0 ? currentEntries.length : Math.max(1, available.length);
+    hybridProtonBlocked = false;
+    let warpPoolsTried = 0;
+    let warp429Count = 0;
+    let warpSignalTriggered = false;
+    let attemptsInPass = 0;
+
+    const emitRotationStatus = (attempt, proxyEntry, status) => {
+      if (provider.id !== "opencode" || currentEntries.length === 0 || attempt >= maxAttempts) return;
+      const nextEntry = currentEntries[attempt];
+      if (hybridEnforce && hybridProtonBlocked && nextEntry?.adapter === "proton") return;
+      const curLabel = proxyEntry?.name || proxyEntry?.url || `node-${attempt}`;
+      const nextLabel = nextEntry?.name || nextEntry?.url || `node-${attempt + 1}`;
+      const reasonLabel = status === 429 ? "429" : `HTTP ${status || "error"}`;
+      onStatus?.(`[zenith] oc/${modelId}: ${curLabel} ${reasonLabel} -> rotating to ${nextLabel} (${attempt + 1}/${maxAttempts})`);
+    };
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    attemptsInPass = attempt;
     if (dispatchBudget.remaining() <= 0 || dispatchBudget.remainingTimeMs() <= 0) {
       lastFailureResponse = dispatchDeadlineResponse();
       captureLine(`[DISPATCH] request_id=${attemptId} provider=${provider.id} budget_or_deadline=exhausted; berhenti`);
@@ -280,7 +324,7 @@ export async function executeWithFallback({
     if (retryConnection) {
       connection = retryConnection;
       retryConnection = null;
-    } else if (rotationProxies.length > 0) {
+    } else if (passProxies.length > 0) {
       // Koneksi virtual dipakai ulang; yang berganti per percobaan hanya proxy.
       connection = available[0] || { id: null, provider: provider.id, auth_type: "none", is_active: 1 };
     } else {
@@ -303,7 +347,7 @@ export async function executeWithFallback({
       }
     }
 
-    const proxyEntry = rotationEntries.length > 0 ? rotationEntries[attempt - 1] ?? null : null;
+    const proxyEntry = currentEntries.length > 0 ? currentEntries[attempt - 1] ?? null : null;
     if (hybridProtonBlocked && proxyEntry?.adapter === "proton") break;
     const proxyUrl = proxyEntry ? proxyEntry.url : egressPolicy === "direct" || scopedPolicy ? null : requireResolvedProxy(connection);
     if (requireProxy && (!proxyUrl || validateProxyAddress(proxyUrl))) {
@@ -397,7 +441,7 @@ export async function executeWithFallback({
           ? attachProxyStreamTracker(observedRes, proxyEntry, markVerifiedProxySuccess)
           : observedRes;
       if (!stream || !trackedRes.body) markVerifiedProxySuccess();
-      return { ok: true, upstreamRes: attachSlotRelease(trackedRes, releaseSlot), connection };
+      return { ok: true, upstreamRes: attachSlotRelease(trackedRes, releaseSlot), connection, proxyEntry };
     }
 
     // Attempt failed: release slot before processing failover or next attempt
@@ -502,6 +546,13 @@ export async function executeWithFallback({
       // A transport failure means the path to upstream dropped, not that the
       // account is unusable. Parking the account for a network blip would push
       // every request onto the other connections for a minute.
+      if (proxyEntry && extractWarpNode(proxyEntry) !== null) {
+        warpPoolsTried += 1;
+        if (res.status === 429) {
+          warp429Count += 1;
+          if (provider.id === "opencode") warpSignalTriggered = true;
+        }
+      }
       dispatchProxyFailureSignal(proxyEntry, {
         model: modelId || targetModel,
         status: res.status,
@@ -509,11 +560,12 @@ export async function executeWithFallback({
         retryAfterMs: parseRetryAfterMs(res.headers?.get?.("retry-after")),
       });
       if (!isTransportFailure(res, errText)) {
-        const skipVirtual = !connection?.id && rotationEntries.length > 0 && attempt < maxAttempts;
+        const skipVirtual = !connection?.id && currentEntries.length > 0 && attempt < maxAttempts;
         if (!skipVirtual && parkThresholdReached(connection, { modelId, requestId: attemptId })) {
           applyRateLimitCooldown(connection, provider, res, errText, modelId, 60000 * attempt);
         }
       }
+      emitRotationStatus(attempt, proxyEntry, res.status);
       await applyReactiveJitter(signal);
       continue;
     }
@@ -596,7 +648,7 @@ export async function executeWithFallback({
           // Same pin rule as the main path: the session follows the account that served it,
           // including an account that only answered after an OAuth refresh.
           if (pinnable && connection?.id) sessionPins.set(provider.id, sessionKey, connection.id, modelId, pinScope);
-          return { ok: true, upstreamRes: attachSlotRelease(res, releaseSlot), connection };
+          return { ok: true, upstreamRes: attachSlotRelease(res, releaseSlot), connection, proxyEntry };
         }
         if (releaseSlot) {
           releaseSlot();
@@ -646,17 +698,61 @@ export async function executeWithFallback({
 
     // Account-level failures can be isolated to this credential; try the next one.
     if (res.status === 401 || res.status === 402 || res.status === 403) {
+      if (proxyEntry && extractWarpNode(proxyEntry) !== null) warpPoolsTried += 1;
       if (res.status === 403 && proxyEntry?.rotate_url) {
         notifyProxyRotate(proxyEntry, { status: res.status, reason: errText.slice(0, 120) }).catch(() => {});
       }
       if (connection.id && parkThresholdReached(connection, { requestId: attemptId })) {
         setConnectionCooldown(connection.id, Date.now() + ACCOUNT_PARK_MS);
       }
-      if (attempt < maxAttempts) continue;
+      if (attempt < maxAttempts) {
+        emitRotationStatus(attempt, proxyEntry, res.status);
+        continue;
+      }
     }
 
     // Other non-ok status (400, 422, etc.) — return immediately
     return { ok: false, response: lastFailureResponse };
+  }
+
+    if (provider.id === "opencode" && currentEntries.length > 0 && lastFailureResponse) {
+      const shouldWarpWait =
+        !hasDoneWarpWait &&
+        warpPoolsTried > 0 &&
+        warp429Count === warpPoolsTried &&
+        warpSignalTriggered &&
+        !signal?.aborted &&
+        !noFailover &&
+        dispatchBudget.remaining() > 0 &&
+        dispatchBudget.remainingTimeMs() > 0;
+
+      if (shouldWarpWait) {
+        hasDoneWarpWait = true;
+        const waitMs = Math.min(warpRotateWaitMs, dispatchBudget.remainingTimeMs());
+        if (waitMs > 0) {
+          onStatus?.(`[zenith] oc/${modelId}: waiting ~${Math.max(1, Math.round(waitMs / 1000))}s for WARP IP rotation...`);
+          captureLine(`[PROXY] request_id=${attemptId} provider=opencode model=${modelId} waiting ${waitMs}ms for WARP IP rotation`);
+          try {
+            await abortableSleep(waitMs, signal);
+          } catch {
+            return { ok: false, response: lastFailureResponse };
+          }
+          if (signal?.aborted) return { ok: false, response: lastFailureResponse };
+          const replanned = hybridEnforce
+            ? planOpencodeHybridEntries(rotationStrategy === "random" ? "random" : "round_robin")
+            : scopedPolicy
+              ? planProxyRotationEntries(provider.id, rotationStrategy === "random" ? "random" : "round_robin", getOpencodeScopedPoolIds())
+              : planProxyRotationEntries(provider.id, rotationStrategy);
+          if (replanned.length > 0 && dispatchBudget.remaining() > 0 && dispatchBudget.remainingTimeMs() > 0) {
+            currentEntries = replanned;
+            continue;
+          }
+        }
+      }
+
+      onStatus?.(`[zenith] oc/${modelId}: all proxy nodes exhausted (${attemptsInPass}/${maxAttempts})`);
+    }
+    break;
   }
 
   // Every account refused the model for its tier: hide it from routing and

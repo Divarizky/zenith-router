@@ -160,7 +160,12 @@ export function planProxyRotationEntries(providerId, strategy, scopedIds = null,
 
   const expanded = [];
   const hasGateway = ordered.some((p) => p.kind === "gateway");
-  const cap = hasGateway ? PROXY_GATEWAY_MAX_ATTEMPTS : PROXY_ROTATION_MAX_ATTEMPTS;
+  // OpenCode sweeps all eligible active pools in scope; other providers keep the 3-attempt cap.
+  const cap = providerId === "opencode"
+    ? Number.MAX_SAFE_INTEGER
+    : hasGateway
+      ? PROXY_GATEWAY_MAX_ATTEMPTS
+      : PROXY_ROTATION_MAX_ATTEMPTS;
 
   for (const p of ordered) {
     const budget = p.kind === "gateway" ? Math.min(PROXY_GATEWAY_MAX_ATTEMPTS, Math.max(1, Number(p.retry_budget) || 1)) : 1;

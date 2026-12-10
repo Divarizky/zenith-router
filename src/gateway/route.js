@@ -233,6 +233,8 @@ async function runPreparedMember(prepared, provider, targetModel, endpoint) {
     adaptiveThinking,
     requestId: endpoint.requestId,
     noFailover: Boolean(endpoint.noFailover),
+    onStatus: endpoint.onStatus || null,
+    ...(endpoint.warpRotateWaitMs !== undefined ? { warpRotateWaitMs: endpoint.warpRotateWaitMs } : {}),
   });
 
   if (!result.ok) return { ok: false, response: result.response, status: result.response.status };
@@ -245,6 +247,7 @@ async function runPreparedMember(prepared, provider, targetModel, endpoint) {
     upstreamStream,
     upstreamRes: result.upstreamRes,
     connection: result.connection,
+    proxyEntry: result.proxyEntry || null,
     startTime,
     toolNames,
     tokenSaverStats,
@@ -332,6 +335,10 @@ async function runComboMembers(combo, endpoint, attempted) {
         break;
       }
 
+      if (lastFailure) {
+        endpoint.onStatus?.(`[zenith] switching to fallback: ${member}`);
+      }
+
       // Prepare outside the catch below. A translator error is a deterministic
       // problem with this request — it would fail the same way on every member —
       // so it must surface instead of reading as an unreachable member.
@@ -414,6 +421,7 @@ async function runDefaultFallback({ endpoint, attempted, failure, origin, fallba
     }
 
     captureLine(`[FALLBACK]${requestTag(endpoint)} model="${origin}" gagal, beralih ke combo "${fallbackId}"`);
+    endpoint.onStatus?.(`[zenith] switching to fallback: ${fallbackId}`);
     const attempt = await runComboMembers(resolved.combo, endpoint, attempted);
     return attempt.ok ? { ...attempt, fallbackFrom: origin } : attempt;
   }
@@ -426,6 +434,7 @@ async function runDefaultFallback({ endpoint, attempted, failure, origin, fallba
   }
 
   captureLine(`[FALLBACK]${requestTag(endpoint)} model="${origin}" gagal, beralih ke "${fallbackId}"`);
+  endpoint.onStatus?.(`[zenith] switching to fallback: ${fallbackId}`);
   const attempt = await attemptMember(provider, targetModel, endpoint);
   attempted.add(identity);
   return attempt.ok ? { ...attempt, fallbackFrom: origin } : attempt;

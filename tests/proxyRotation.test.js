@@ -78,18 +78,28 @@ test("strategi rotasi - nilai sah disimpan, nilai lain dinormalkan ke tidak akti
   assert.strictEqual(getProxyRotationStrategy("opencode"), "off", "nilai tersimpan yang tidak dikenal dinormalkan");
 });
 
-test("rencana bergiliran - dimulai dari kursor, maksimal tiga proxy, maju satu langkah per request", () => {
+test("rencana bergiliran - dimulai dari kursor, maksimal tiga proxy untuk provider umum, penuh untuk opencode, maju satu langkah per request", () => {
   seed();
   const urls = poolUrls(5, "b");
   assert.deepStrictEqual(
-    planProxyRotation("opencode", "round_robin"),
+    planProxyRotation("openai", "round_robin"),
     [urls[0], urls[1], urls[2]],
-    "rencana pertama dimulai dari proxy pertama"
+    "rencana provider umum dibatasi tiga proxy"
+  );
+  assert.deepStrictEqual(
+    planProxyRotation("openai", "round_robin"),
+    [urls[1], urls[2], urls[3]],
+    "kursor maju satu langkah per request"
   );
   assert.deepStrictEqual(
     planProxyRotation("opencode", "round_robin"),
-    [urls[1], urls[2], urls[3]],
-    "kursor maju satu langkah per request"
+    [urls[0], urls[1], urls[2], urls[3], urls[4]],
+    "opencode menyapu seluruh pool aktif"
+  );
+  assert.deepStrictEqual(
+    planProxyRotation("opencode", "round_robin"),
+    [urls[1], urls[2], urls[3], urls[4], urls[0]],
+    "kursor opencode maju satu langkah per request"
   );
   assert.strictEqual(planProxyRotation("opencode", "off").length, 0, "tidak aktif tidak membuat rencana");
 });
@@ -111,15 +121,19 @@ test("readiness WARP fail-closed hanya saat enforcement diaktifkan", () => {
   resetWarpReadinessSnapshot();
 });
 
-test("rencana acak - maksimal tiga proxy berbeda dari daftar aktif", () => {
+test("rencana acak - maksimal tiga proxy untuk provider umum, seluruh pool aktif untuk opencode", () => {
   seed();
   const urls = poolUrls(5, "a");
   addProxyPool({ name: "mati", url: "http://off.local:3128", is_active: 0 });
   for (let i = 0; i < 50; i++) {
-    const plan = planProxyRotation("opencode", "random");
-    assert.ok(plan.length <= PROXY_ROTATION_MAX_ATTEMPTS, "tidak lebih dari batas percobaan");
-    assert.strictEqual(new Set(plan).size, plan.length, "proxy dalam satu request selalu berbeda");
-    for (const url of plan) {
+    const generalPlan = planProxyRotation("openai", "random");
+    assert.ok(generalPlan.length <= PROXY_ROTATION_MAX_ATTEMPTS, "provider umum tidak lebih dari batas percobaan");
+    assert.strictEqual(new Set(generalPlan).size, generalPlan.length, "proxy dalam satu request selalu berbeda");
+
+    const ocPlan = planProxyRotation("opencode", "random");
+    assert.strictEqual(ocPlan.length, urls.length, "opencode menyapu seluruh pool aktif");
+    assert.strictEqual(new Set(ocPlan).size, ocPlan.length, "proxy dalam satu request selalu berbeda");
+    for (const url of ocPlan) {
       assert.ok(urls.includes(url), "hanya proxy aktif yang dipilih");
     }
   }
@@ -164,7 +178,7 @@ test("chat - rotasi bergiliran menyebar request ke proxy aktif secara berurutan"
   assert.strictEqual(afterReset[0], urls[0], "reset memulai lagi dari proxy pertama");
 });
 
-test("chat - proxy gagal dilewati ke proxy berikutnya dalam request yang sama, maksimal tiga percobaan", async () => {
+test("chat - proxy gagal dilewati ke proxy berikutnya dalam request yang sama, opencode menyapu semua pool aktif", async () => {
   seed();
   const urls = poolUrls(5);
   setProxyRotationStrategy("opencode", "round_robin");
@@ -200,8 +214,8 @@ test("chat - proxy gagal dilewati ke proxy berikutnya dalam request yang sama, m
   }
   assert.strictEqual(
     allFailCalls.length,
-    PROXY_ROTATION_MAX_ATTEMPTS,
-    "request tidak melebihi batas percobaan walau daftar proxy lebih banyak"
+    urls.length,
+    "opencode menyapu seluruh pool aktif sebelum menyerah"
   );
 });
 

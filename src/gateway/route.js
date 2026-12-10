@@ -4,6 +4,7 @@ import { captureLine } from "../services/logger.js";
 import { executeWithFallback } from "../services/fallback.js";
 import { getOpencodeEgressPolicy } from "../services/proxyPools.js";
 import { readErrorText } from "../utils/errorBody.js";
+import { extractRetryHint } from "../services/fallback/retryHints.js";
 import { getSetting } from "../services/settings.js";
 import { prepareUpstreamRequest } from "./prepare.js";
 import { FORMATS } from "../translator/formats.js";
@@ -257,13 +258,36 @@ async function runPreparedMember(prepared, provider, targetModel, endpoint) {
 /**
  * A combo failure is reported in the shape the client's endpoint speaks, not in
  * whatever shape the last failing member happened to use.
+ *
+ * Retry-After is evidence from the last member, not a property of this wrapper:
+ * clients (Hermes included) back off on it, so it has to survive the combo and
+ * the error-shape translation. A 429 with no usable upstream hint gets the
+ * 60-second floor; a 5xx keeps whatever hint the member provided.
  */
-function comboError(endpoint, code, message, status = 503) {
-  const payload =
-    endpoint.sourceFormat === FORMATS.CLAUDE
-      ? { type: "error", error: { type: "overloaded_error", message } }
-      : { error: { message, type: "service_unavailable", code } };
-  return new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
+function comboError(endpoint, code, message, status = 503, retryAfterSec = null) {
+  const retryAfter = retryAfterSec && retryAfterSec > 0 ? Math.ceil(retryAfterSec) : null;
+  const error = { message };
+  let payload;
+  if (endpoint.sourceFormat === FORMATS.CLAUDE) {
+    payload = { type: "error", error: { type: "overloaded_error", ...error } };
+  } else {
+    payload = { error: { ...error, type: status === 429 ? "rate_limit_error" : "service_unavailable", code } };
+  }
+  if (retryAfter) payload.error.retry_after = retryAfter;
+  const headers = { "Content-Type": "application/json" };
+  if (retryAfter) headers["Retry-After"] = String(retryAfter);
+  return new Response(JSON.stringify(payload), { status, headers });
+}
+
+/**
+ * Seconds the last failed member asked the client to wait, or the 60-second
+ * floor for a bare 429. The header wins; a structured body hint follows.
+ */
+async function lastFailureRetryAfterSec(failure) {
+  const response = failure?.response;
+  const hint = extractRetryHint(response, await readErrorText(response));
+  if (hint) return Math.max(1, Math.ceil(hint.ms / 1000));
+  return Number(failure?.status) === 429 ? 60 : null;
 }
 
 async function attemptMember(provider, targetModel, endpoint) {
@@ -374,10 +398,11 @@ async function runComboMembers(combo, endpoint, attempted) {
 
     const detail = await lastErrorMessage(lastFailure);
     const message = `Combo '${combo.name}': every member failed. Last error: ${detail || "no member could be reached"}`;
+    const retryAfterSec = await lastFailureRetryAfterSec(lastFailure);
     return {
       ok: false,
       comboName: combo.name,
-      response: comboError(endpoint, "combo_exhausted", message),
+      response: comboError(endpoint, "combo_exhausted", message, 503, retryAfterSec),
       status: 503,
     };
   } finally {

@@ -198,7 +198,6 @@ export function buildErrorResponse(res, bodyText, targetFormat, { provider = nul
   const headers = { "Content-Type": "application/json" };
   // Clients back off on Retry-After; the gate labels say why a route was refused.
   for (const name of [
-    "retry-after",
     "x-opencode-gate",
     "x-opencode-log-id",
     "x-zenith-auth-expired",
@@ -207,15 +206,12 @@ export function buildErrorResponse(res, bodyText, targetFormat, { provider = nul
     const value = res.headers?.get?.(name);
     if (value) headers[name] = value;
   }
-  if (!headers["retry-after"] && (res.status === 429 || res.status === 503)) {
-    const bodyRetryAfter = payload?.retry_after ?? payload?.error?.retry_after;
-    if (bodyRetryAfter !== undefined && bodyRetryAfter !== null) {
-      const sec = typeof bodyRetryAfter === "string" ? parseFloat(bodyRetryAfter) : Number(bodyRetryAfter);
-      if (Number.isFinite(sec) && sec > 0) {
-        headers["retry-after"] = String(Math.ceil(sec));
-      }
-    }
-  }
+  // Only a parseable hint leaves this layer. An invalid or absent header must
+  // not reach the client as a value it cannot use; a bare 429 still gets the
+  // 60-second floor so the retry loop cannot hammer the same bucket in seconds.
+  const retryHint = extractRetryHint(res, bodyText);
+  if (retryHint) headers["retry-after"] = String(Math.max(1, Math.ceil(retryHint.ms / 1000)));
+  else if (res.status === 429) headers["retry-after"] = "60";
   return new Response(JSON.stringify(payload), { status: res.status, headers });
 }
 

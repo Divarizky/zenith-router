@@ -26,6 +26,7 @@ import { createTransformStream } from "../translator/index.js";
 import { recordUsage, createUsageTapStream } from "../services/usage.js";
 import { guardStream, streamErrorFrame } from "../services/streamGuard.js";
 import { recordStreamRateLimitCooldown } from "../services/fallback.js";
+import { extractRetryHint } from "../services/fallback/retryHints.js";
 import { readErrorText } from "../utils/errorBody.js";
 import { getSetting } from "../services/settings.js";
 import { dlpModeFrom, scanForSecrets, redactSecrets } from "../services/dlp.js";
@@ -355,8 +356,9 @@ export async function relayClientRequest(c, spec) {
             if (!settled.ok) {
               recordFailedOpencodeUsage(settled, { body, spec, c });
               let detail = "";
+              let raw = "";
               try {
-                const raw = await readErrorText(settled.response);
+                raw = await readErrorText(settled.response);
                 if (raw) {
                   try {
                     const parsed = JSON.parse(raw);
@@ -369,7 +371,24 @@ export async function relayClientRequest(c, spec) {
               const msg = detail
                 ? `All OpenCode proxy nodes and fallbacks were exhausted. ${detail}`
                 : "All OpenCode proxy nodes and fallbacks were exhausted.";
-              safeEnqueue(`data: ${JSON.stringify({ error: { message: msg, type: "upstream_error", code: "upstream_exhausted" } })}\n\n`);
+              // The HTTP status was latched to 200 when the status stream opened,
+              // so the retry evidence has to travel inside the error event. Hermes
+              // reads error.retry_after and error.status_code from exactly here.
+              const upstreamStatus = Number(settled.response?.status) || 503;
+              const hint = extractRetryHint(settled.response, raw);
+              const retryAfterSec = hint
+                ? Math.max(1, Math.ceil(hint.ms / 1000))
+                : upstreamStatus === 429
+                  ? 60
+                  : null;
+              const error = {
+                message: msg,
+                type: upstreamStatus === 429 ? "rate_limit_error" : "upstream_error",
+                code: "upstream_exhausted",
+                status_code: upstreamStatus,
+              };
+              if (retryAfterSec) error.retry_after = retryAfterSec;
+              safeEnqueue(`data: ${JSON.stringify({ error })}\n\n`);
               closeLazyStream();
               return;
             }

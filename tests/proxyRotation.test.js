@@ -8,8 +8,6 @@ import {
   setProxyRotationStrategy,
   planProxyRotation,
   planProxyRotationEntries,
-  setWarpReadinessSnapshot,
-  resetWarpReadinessSnapshot,
   resetProxyRotation,
   PROXY_ROTATION_MAX_ATTEMPTS,
 } from "../src/services/proxyPools.js";
@@ -104,21 +102,17 @@ test("rencana bergiliran - dimulai dari kursor, maksimal tiga proxy untuk provid
   assert.strictEqual(planProxyRotation("opencode", "off").length, 0, "tidak aktif tidak membuat rencana");
 });
 
-test("readiness WARP fail-closed hanya saat enforcement diaktifkan", () => {
+test("rotasi opencode menyapu semua pool scoped aktif tanpa filter readiness", () => {
   seed();
   const warp = addProxyPool({ name: "warp-node-1", url: "http://warp1.local:3129" });
-  addProxyPool({ name: "vpn-proton-1", url: "http://proton1.local:3201" });
+  const proton = addProxyPool({ name: "vpn-proton-1", url: "http://proton1.local:3201" });
   setSetting("opencode_egress_policy", "require");
-  setSetting("opencode_proxy_pool_ids", JSON.stringify([warp.id]));
+  setSetting("opencode_proxy_pool_ids", JSON.stringify([warp.id, proton.id]));
   setProxyRotationStrategy("opencode", "round_robin");
-  setSetting("warp_readiness_enforce", "false");
-  setWarpReadinessSnapshot({ fresh: true, nodes: [{ node: 1, ready: false, state: "degraded" }] });
-  assert.deepStrictEqual(planProxyRotationEntries("opencode", "round_robin", [warp.id]).map((entry) => entry.url), [warp.url], "shadow mode belum mengubah routing");
-  setSetting("warp_readiness_enforce", "true");
-  assert.deepStrictEqual(planProxyRotationEntries("opencode", "round_robin", [warp.id]), [], "lane degraded ditolak saat enforcement aktif");
-  setWarpReadinessSnapshot({ fresh: true, nodes: [{ node: 1, ready: true, state: "ready" }] });
-  assert.deepStrictEqual(planProxyRotationEntries("opencode", "round_robin", [warp.id]).map((entry) => entry.url), [warp.url]);
-  resetWarpReadinessSnapshot();
+  assert.deepStrictEqual(
+    planProxyRotationEntries("opencode", "round_robin", [warp.id, proton.id]).map((entry) => entry.url),
+    [warp.url, proton.url]
+  );
 });
 
 test("rencana acak - maksimal tiga proxy untuk provider umum, seluruh pool aktif untuk opencode", () => {

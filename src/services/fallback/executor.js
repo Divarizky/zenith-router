@@ -26,9 +26,6 @@ import {
   planProxyRotationEntries,
   getOpencodeEgressPolicy,
   getOpencodeScopedPoolIds,
-  getOpencodeHybridMode,
-  getOpencodeHybridEgressConfig,
-  planOpencodeHybridEntries,
   validateProxyAddress,
   notifyProxyRotate,
   signalProxy429,
@@ -248,35 +245,18 @@ export async function executeWithFallback({
   const virtualOnly = available.length === 1 && available[0].id === null;
   const shouldUseRotation = (virtualOnly || Boolean(provider.noAuth)) && hasRotation;
   const egressPolicy = provider.id === "opencode" ? getOpencodeEgressPolicy() : "legacy";
-  const hybridMode = provider.id === "opencode" ? getOpencodeHybridMode() : "off";
-  const hybridConfig = provider.id === "opencode" && hybridMode !== "off" ? getOpencodeHybridEgressConfig() : null;
-  if (hybridConfig?.mode === "enforce" && !hybridConfig.valid) {
-    return {
-      ok: false,
-      response: new Response(JSON.stringify({ error: {
-        code: "proxy_required",
-        type: "configuration_error",
-        message: "OpenCode hybrid egress configuration is invalid.",
-        details: hybridConfig.errors,
-      } }), { status: 503, headers: { "content-type": "application/json" } }),
-    };
-  }
-  const hybridEnforce = hybridConfig?.mode === "enforce" && hybridConfig.valid;
-  const requireProxy = requireProxyChain || egressPolicy === "require" || hybridEnforce;
+  const requireProxy = requireProxyChain || egressPolicy === "require";
   const scopedPolicy = provider.id === "opencode" && (requireProxy || egressPolicy === "prefer");
   const rotationStrategy = getProxyRotationStrategy(provider.id);
-  const rotationEntries = hybridEnforce
-    ? planOpencodeHybridEntries(rotationStrategy === "random" ? "random" : "round_robin")
-    : scopedPolicy
-      ? planProxyRotationEntries(provider.id, rotationStrategy === "random" ? "random" : "round_robin", getOpencodeScopedPoolIds())
-      : egressPolicy !== "direct" && shouldUseRotation ? planProxyRotationEntries(provider.id, rotationStrategy) : [];
+  const rotationEntries = scopedPolicy
+    ? planProxyRotationEntries(provider.id, rotationStrategy === "random" ? "random" : "round_robin", getOpencodeScopedPoolIds())
+    : egressPolicy !== "direct" && shouldUseRotation ? planProxyRotationEntries(provider.id, rotationStrategy) : [];
   if (egressPolicy === "prefer" && rotationEntries.length === 0) captureLine("[EGRESS] provider=opencode policy=prefer fallback=direct");
   if (scopedPolicy && requireProxy && rotationEntries.length === 0) {
     return { ok: false, response: new Response(JSON.stringify({ error: { code: "proxy_required", message: "OpenCode requires an active scoped proxy." } }), { status: 503, headers: { "content-type": "application/json" } }) };
   }
   let currentEntries = rotationEntries;
   let lastFailureResponse = null;
-  let hybridProtonBlocked = false;
   // Same-account retries spent on a soft 429.
   let softRateLimitRetries = 0;
   // The account a same-account retry goes back to.
@@ -295,7 +275,6 @@ export async function executeWithFallback({
     const passProxies = currentEntries.map((e) => e.url);
     const maxAttempts =
       currentEntries.length > 0 ? currentEntries.length : Math.max(1, available.length);
-    hybridProtonBlocked = false;
     let warpPoolsTried = 0;
     let warp429Count = 0;
     let warpSignalTriggered = false;
@@ -304,7 +283,6 @@ export async function executeWithFallback({
     const emitRotationStatus = (attempt, proxyEntry, status) => {
       if (provider.id !== "opencode" || currentEntries.length === 0 || attempt >= maxAttempts) return;
       const nextEntry = currentEntries[attempt];
-      if (hybridEnforce && hybridProtonBlocked && nextEntry?.adapter === "proton") return;
       const curLabel = proxyEntry?.name || proxyEntry?.url || `node-${attempt}`;
       const nextLabel = nextEntry?.name || nextEntry?.url || `node-${attempt + 1}`;
       const reasonLabel = status === 429 ? "429" : `HTTP ${status || "error"}`;
@@ -348,7 +326,6 @@ export async function executeWithFallback({
     }
 
     const proxyEntry = currentEntries.length > 0 ? currentEntries[attempt - 1] ?? null : null;
-    if (hybridProtonBlocked && proxyEntry?.adapter === "proton") break;
     const proxyUrl = proxyEntry ? proxyEntry.url : egressPolicy === "direct" || scopedPolicy ? null : requireResolvedProxy(connection);
     if (requireProxy && (!proxyUrl || validateProxyAddress(proxyUrl))) {
       return { ok: false, response: new Response(JSON.stringify({ error: { code: "proxy_required", message: "This fallback requires a valid proxy." } }), { status: 503, headers: { "content-type": "application/json" } }) };
@@ -468,13 +445,6 @@ export async function executeWithFallback({
     captureLine(
       `[FAILOVER] request_id=${attemptId} phase=${stream ? "before_first_token" : "request"} provider=${provider.id} account="${connection.name || connection.id}" model=${modelId} HTTP ${res.status} error=${errText.slice(0, 140).replace(/\s+/g, " ")}`
     );
-
-    // In hybrid mode Proton is a transport backup, not a way around an
-    // upstream quota/rejection. Other WARP lanes may still be tried, but the
-    // Proton slot is cut after a non-transport WARP response.
-    if (hybridEnforce && proxyEntry?.adapter === "warp" && !isTransportFailure(res, errText)) {
-      hybridProtonBlocked = true;
-    }
 
     // Probing murni (x-zenith-no-failover): satu upstream call, tanpa rotasi akun
     // dan tanpa mem-park akun. Respons gagal diteruskan apa adanya.
@@ -738,11 +708,9 @@ export async function executeWithFallback({
             return { ok: false, response: lastFailureResponse };
           }
           if (signal?.aborted) return { ok: false, response: lastFailureResponse };
-          const replanned = hybridEnforce
-            ? planOpencodeHybridEntries(rotationStrategy === "random" ? "random" : "round_robin")
-            : scopedPolicy
-              ? planProxyRotationEntries(provider.id, rotationStrategy === "random" ? "random" : "round_robin", getOpencodeScopedPoolIds())
-              : planProxyRotationEntries(provider.id, rotationStrategy);
+          const replanned = scopedPolicy
+            ? planProxyRotationEntries(provider.id, rotationStrategy === "random" ? "random" : "round_robin", getOpencodeScopedPoolIds())
+            : planProxyRotationEntries(provider.id, rotationStrategy);
           if (replanned.length > 0 && dispatchBudget.remaining() > 0 && dispatchBudget.remainingTimeMs() > 0) {
             currentEntries = replanned;
             continue;

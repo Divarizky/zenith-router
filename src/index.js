@@ -21,7 +21,7 @@ import { handleMessages } from "./gateway/messages.js";
 import { handleResponses } from "./gateway/responses.js";
 import { handleGetUsage, getLastProvider, getRecentUsage } from "./services/usage.js";
 import { getActiveProviders } from "./services/trafficGuard.js";
-import { syncHybridReadiness } from "./services/proxyPools.js";
+import { syncWarpReadiness } from "./services/proxyPools.js";
 import { handleGetQuota, handleSyncQuotaForm } from "./services/quota.js";
 import { getVersionInfo } from "./services/version.js";
 import { handleUpgradeRequest, getUpgradeCapability } from "./services/upgrade.js";
@@ -494,8 +494,8 @@ export function startServer() {
       }
     }
   } catch {}
-  syncHybridReadiness().catch(() => {});
-  const egressReadinessTimer = setInterval(() => syncHybridReadiness().catch(() => {}), 10000);
+  syncWarpReadiness().catch(() => {});
+  const egressReadinessTimer = setInterval(() => syncWarpReadiness().catch(() => {}), 10000);
   egressReadinessTimer.unref?.();
   startTokenRefreshScheduler();
   startOpencodeBridgeService().catch(() => {});

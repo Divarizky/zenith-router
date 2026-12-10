@@ -3,7 +3,7 @@ import { proxyFetch } from "../../executors/proxy.js";
 import { getProvider } from "../../providers/index.js";
 import { maskProxyUrl, validateProxyAddress, validateProxyKind, validateRetryBudget, validateRotateUrl } from "./validation.js";
 import { getProxyPoolExhaustedUntil, getProxyPoolExhaustedState } from "./signals.js";
-import { getWarpPoolReadiness } from "./hybrid.js";
+import { getWarpPoolReadiness } from "./warpReadiness.js";
 
 const ROT_FIELD = "rotate_" + "token";
 const MASK_PLACEHOLDER = "****";

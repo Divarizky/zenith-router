@@ -2,11 +2,9 @@ import { getProxyPools } from "../../db/index.js";
 import { getSetting, setSetting } from "../settings.js";
 import { getOpencodeGateState } from "../opencodeGate.js";
 import { validateProxyAddress } from "./validation.js";
-import { getOpencodeHybridEgressConfig, getOpencodeHybridMode, isWarpPoolReady, isProtonPoolReady, resetProtonReadinessSnapshot } from "./hybrid.js";
 import { getProxyPoolExhaustedUntil, isProxyPoolExhausted } from "./signals.js";
 
 const ROT_FIELD = "rotate_" + "token";
-const hybridRotationCursors = new Map();
 
 /**
  * Maksimal percobaan proxy dalam satu request. Tiga cukup untuk
@@ -24,7 +22,6 @@ const proxyRotationCursors = new Map();
 /** Lupa semua posisi rotasi (hook tes dan reset manual). */
 export function resetProxyRotation() {
   proxyRotationCursors.clear();
-  hybridRotationCursors.clear();
 }
 
 /**
@@ -51,84 +48,10 @@ export function setProxyRotationStrategy(providerId, strategy) {
  */
 export const PROXY_GATEWAY_MAX_ATTEMPTS = 5;
 
-function hybridEntry(entry) {
-  const pool = entry.pool;
-  return {
-    id: pool.id,
-    name: pool.name,
-    url: pool.url,
-    kind: pool.kind || "single",
-    retry_budget: Number(pool.retry_budget) || 1,
-    rotate_url: pool.rotate_url || null,
-    adapter: entry.adapter,
-    lane: entry.lane,
-    [ROT_FIELD]: pool[ROT_FIELD] || null,
-  };
-}
-
-/**
- * Plan the opt-in hybrid route. WARP is ready-first and round-robin; Proton
- * occupies the final slot when ready. Cooling-down lanes are excluded rather
- * than appended, so enforce mode can fail closed with zero dispatches.
- */
-function hybridCooldownUntil(entry, now) {
-  const poolUntil = getProxyPoolExhaustedUntil(entry.pool.id, now) || getProxyPoolExhaustedUntil(entry.pool.url, now) || 0;
-  const gateUntil = getOpencodeGateState(entry.pool.url, now)?.until || 0;
-  return Math.max(poolUntil, gateUntil);
-}
-
-export function planOpencodeHybridEntries(strategy = "round_robin", now = Date.now()) {
-  const config = getOpencodeHybridEgressConfig();
-  if (!config.valid || config.mode === "off") return [];
-  const available = (entry) => Number(entry.pool.is_active) === 1
-    && !validateProxyAddress(entry.pool.url)
-    && !isProxyPoolExhausted(entry.pool.id, now)
-    && !isProxyPoolExhausted(entry.pool.url, now)
-    && !getOpencodeGateState(entry.pool.url, now);
-  const warp = config.entries.filter((entry) => entry.adapter === "warp" && available(entry) && isWarpPoolReady(entry.pool, now, entry.lane));
-  const proton = config.entries.filter((entry) => entry.adapter === "proton" && available(entry) && isProtonPoolReady(entry.poolId, now));
-  let orderedWarp = [...warp];
-  if (strategy === "random") {
-    for (let i = orderedWarp.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [orderedWarp[i], orderedWarp[j]] = [orderedWarp[j], orderedWarp[i]];
-    }
-  } else if (orderedWarp.length) {
-    const cursor = hybridRotationCursors.get("opencode") || 0;
-    const start = cursor % orderedWarp.length;
-    orderedWarp = orderedWarp.slice(start).concat(orderedWarp.slice(0, start));
-    hybridRotationCursors.set("opencode", (start + 1) % orderedWarp.length);
-  }
-  const selected = proton.length ? [...orderedWarp, proton[0]] : orderedWarp;
-  if (selected.length > 0) {
-    return selected.map((entry) => hybridEntry(entry));
-  }
-  const fallbackCandidates = config.entries.filter((entry) => {
-    if (Number(entry.pool.is_active) !== 1 || validateProxyAddress(entry.pool.url)) return false;
-    const ready = entry.adapter === "warp"
-      ? isWarpPoolReady(entry.pool, now, entry.lane)
-      : isProtonPoolReady(entry.poolId, now);
-    return ready && hybridCooldownUntil(entry, now) > now;
-  });
-  fallbackCandidates.sort((a, b) => hybridCooldownUntil(a, now) - hybridCooldownUntil(b, now));
-  return fallbackCandidates.map((entry) => hybridEntry(entry));
-}
-
-export function resetHybridRotation() {
-  hybridRotationCursors.clear();
-  resetProtonReadinessSnapshot();
-}
-
 export function planProxyRotationEntries(providerId, strategy, scopedIds = null, now = Date.now()) {
   if (strategy !== "round_robin" && strategy !== "random") return [];
-  const enforceReadiness = getSetting("warp_readiness_enforce", "false") === "true";
-  const shadowProtonIds = providerId === "opencode" && getOpencodeHybridMode() === "shadow"
-    ? new Set((getOpencodeHybridEgressConfig().probeEntries || []).filter((entry) => entry.adapter === "proton").map((entry) => entry.poolId))
-    : new Set();
   const active = getProxyPools().filter((p) => Number(p.is_active) === 1
-    && !shadowProtonIds.has(Number(p.id))
-    && (!scopedIds || (scopedIds.includes(Number(p.id)) && !validateProxyAddress(p.url)))
-    && (!enforceReadiness || providerId !== "opencode" || !String(p.name || "").startsWith("warp-node-") || isWarpPoolReady(p, now)));
+    && (!scopedIds || (scopedIds.includes(Number(p.id)) && !validateProxyAddress(p.url))));
   if (active.length === 0) return [];
 
   let rawOrdered;

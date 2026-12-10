@@ -10,9 +10,6 @@ membuat tag, push, atau menerbitkan GitHub Release.
 - Audit commit sejak tag terakhir dan cocokkan ringkasannya dengan
   `CHANGELOG.md`. Cantumkan perubahan yang terlihat oleh pengguna; pindahkan
   item yang tidak ikut release atau belum terverifikasi.
-- Untuk perubahan hybrid egress, jelaskan bahwa fitur bersifat opt-in. Bedakan
-  hasil pengujian executor/fixture dari trafik inference nyata. Jangan menyebut
-  `enforce` tervalidasi end-to-end bila gate itu belum dijalankan.
 - Integrasi WARP mengandalkan service companion yang menyediakan `/status` dan
   `/signal/429`. Rilis companion `warp-proxy-pool` dikelola terpisah; catat versi
   minimum/kompatibilitas hanya setelah diuji.

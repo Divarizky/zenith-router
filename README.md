@@ -37,7 +37,7 @@ Zenith Router berjalan 100% lokal, tanpa akun cloud perantara, tanpa analitik at
 - **Failover & Rotasi Akun Cerdas:** Failover otomatis ke akun berikutnya saat terkena rate-limit (429) atau server down (5xx), dilengkapi cooldown cerdas, parsing `retry_after` langsung dari body respons, refresh token otomatis (dengan penanda status `needs_login`), dan budget dispatch bersama pada retry OpenCode.
 - **Model Combos:** Agregasi virtual model lintas provider dalam satu alias (misalnya `combo/smart-coding`) dengan urutan prioritas fallback otomatis dan rebuild otomatis pasca sinkronisasi katalog.
 - **Proxy Pools & Cloudflare WARP Lanes:** Manajemen pool proxy HTTP, HTTPS, dan SOCKS5 langsung dari dashboard, uji latensi dan IP egress per pool, rotasi proxy per provider, penugasan bound accounts, tipe `gateway` dengan retry budget & webhook rotasi, serta readiness lane WARP.
-- **OpenCode Egress Policy:** Pilih kebijakan proxy `legacy`, `direct`, `prefer`, atau `require`; mode `require` menolak request dengan `503 proxy_required` bila proxy wajib tidak tersedia. Mode hybrid WARP/Proton bersifat opt-in, memakai registry pool eksplisit, dan menyediakan `shadow` pasif sebelum `enforce`. Lihat [panduan OpenCode hybrid egress](docs/opencode-hybrid-egress.md).
+- **OpenCode Egress Policy:** Pilih kebijakan proxy `legacy`, `direct`, `prefer`, atau `require`; mode `require` menolak request dengan `503 proxy_required` bila proxy wajib tidak tersedia.
 - **Live Quota Scraper & Accounting (10+ Provider):** Memantau sisa kuota, jendela batas pemakaian (5 jam, harian, mingguan), dan waktu reset akun secara akurat tanpa membuka situs provider, termasuk akuntansi token SQLite lokal untuk Antigravity ACP (job otomatis tanpa probe berbayar token).
 - **Peningkatan OpenAI Codex & Responses API:** Sinkronisasi model Codex otomatis pasca login OAuth, auto-generate `prompt_cache_key`, pelaporan cached/estimated tokens, dan dukungan tangga level thinking hingga `xhigh` dan `max`.
 - **Tingkat Berpikir Fleksibel (Adaptive & XHigh):** Dukungan level thinking tangga thinking penuh pada OpenAI Codex, Claude, serta dynamic thinking probe parity pada Antigravity ACP.
@@ -159,8 +159,8 @@ Fitur Combos memungkinkan Anda membuat alias virtual yang menggabungkan beberapa
 * **Prioritisasi Proxy Sehat:** Rotasi proxy (round-robin maupun acak) secara cerdas mendahulukan proxy aktif yang sehat (tidak berstatus exhausted atau dalam masa gate cooldown).
 * **Indikator Status No-Auth:** Menampilkan status koneksi provider tanpa login di dashboard: `Proxy Pool` (rotasi bergiliran/acak), `Proxy` (terikat ke proxy tertentu), atau `Langsung (Tanpa Proxy)`.
 
-### OpenCode Egress Policies & Hybrid WARP/Proton
-Kebijakan egress OpenCode disimpan di settings database, bukan environment variable. `opencode_egress_policy` mengatur mode proxy legacy/direct/prefer/require dan `opencode_proxy_pool_ids` membatasi pool yang boleh dipakai. Mode hybrid terpisah (`opencode_egress_mode`) menggunakan registry adapter/lane eksplisit; `shadow` mengamati readiness Proton tanpa merutekan trafik ke Proton, sedangkan `enforce` mengaktifkan urutan WARP-first dan fail-closed. Konfigurasi serta batas rollout dijelaskan di [panduan hybrid egress](docs/opencode-hybrid-egress.md).
+### OpenCode Egress Policies
+Kebijakan egress OpenCode disimpan di settings database, bukan environment variable. `opencode_egress_policy` mengatur mode proxy `legacy`/`direct`/`prefer`/`require` dan `opencode_proxy_pool_ids` membatasi pool yang boleh dipakai, bersama strategi rotasi `proxy_rotation:opencode` (`off`/`round_robin`/`random`).
 
 ### OpenAI Codex & Responses API
 * **Auto-Sync Model Codex:** Mengambil katalog model Codex di latar belakang secara otomatis setelah login OAuth berhasil tanpa mengganggu sesi login.

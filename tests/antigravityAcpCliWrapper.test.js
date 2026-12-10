@@ -103,7 +103,7 @@ test("builds isolated auth environment and preserves host tools and caller overr
   assert.equal(env.PATH, "/bin");
 });
 
-test("syncs global skills, plugins, hooks.json, AGENTS.md, and .agents into isolated ACP home", () => {
+test("syncs global skills, plugins, hooks.json, AGENTS.md, mcp_config.json, and .agents into isolated ACP home", () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "agy-sync-"));
   try {
     const realHome = path.join(tmp, "real");
@@ -114,6 +114,7 @@ test("syncs global skills, plugins, hooks.json, AGENTS.md, and .agents into isol
     mkdirSync(isoHome, { recursive: true });
     writeFileSync(path.join(realHome, ".gemini", "config", "hooks.json"), "{}");
     writeFileSync(path.join(realHome, ".gemini", "config", "AGENTS.md"), "# Rules");
+    writeFileSync(path.join(realHome, ".gemini", "config", "mcp_config.json"), "{}");
 
     syncAgyGlobalConfig(isoHome, realHome);
 
@@ -121,6 +122,7 @@ test("syncs global skills, plugins, hooks.json, AGENTS.md, and .agents into isol
     assert.equal(readlinkSync(path.join(isoHome, ".gemini", "config", "plugins")), path.join(realHome, ".gemini", "config", "plugins"));
     assert.equal(readlinkSync(path.join(isoHome, ".gemini", "config", "hooks.json")), path.join(realHome, ".gemini", "config", "hooks.json"));
     assert.equal(readlinkSync(path.join(isoHome, ".gemini", "config", "AGENTS.md")), path.join(realHome, ".gemini", "config", "AGENTS.md"));
+    assert.equal(readlinkSync(path.join(isoHome, ".gemini", "config", "mcp_config.json")), path.join(realHome, ".gemini", "config", "mcp_config.json"));
     assert.equal(readlinkSync(path.join(isoHome, ".agents")), path.join(realHome, ".agents"));
   } finally {
     rmSync(tmp, { recursive: true, force: true });

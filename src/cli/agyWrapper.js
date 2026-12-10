@@ -147,6 +147,7 @@ export function syncAgyGlobalConfig(isolatedHome, realHome) {
     [path.join(realGeminiConfig, "plugins"), path.join(isoGeminiConfig, "plugins")],
     [path.join(realGeminiConfig, "hooks.json"), path.join(isoGeminiConfig, "hooks.json")],
     [path.join(realGeminiConfig, "AGENTS.md"), path.join(isoGeminiConfig, "AGENTS.md")],
+    [path.join(realGeminiConfig, "mcp_config.json"), path.join(isoGeminiConfig, "mcp_config.json")],
     [path.join(realHome, ".agents"), path.join(isolatedHome, ".agents")],
   ];
   for (const [src, dst] of links) {

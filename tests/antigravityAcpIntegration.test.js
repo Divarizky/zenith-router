@@ -40,13 +40,16 @@ test("rendered ACP login script starts a new account when clicked", async () => 
   const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
   assert.ok(script);
   const calls = [];
-  const box = { hidden: true, innerHTML: "", children: [], appendChild(n) { this.children.push(n); } };
+  function node(tag = "") { return { tag, hidden: false, innerHTML: "", textContent: "", children: [], appendChild(n) { this.children.push(n); } }; }
+  const box = node("div");
+  box.hidden = true;
   const elements = { "agy-acp-login": box, "agy-acp-submit": {}, "agy-acp-cancel": {} };
+  const findAnchor = (n) => n.href ? n : n.children?.map(findAnchor).find(Boolean);
   const popup = { closed: false, close() {} };
   const window = { open: () => popup };
   runInNewContext(script, {
     window,
-    document: { getElementById: (id) => elements[id], createElement: () => ({}) },
+    document: { getElementById: (id) => elements[id], createElement: (tag) => node(tag) },
     setInterval: () => 0, clearInterval() {}, location: { assign() {}, pathname: "/" },
     fetch: async (url, options) => {
       calls.push({ url, body: JSON.parse(options.body) });
@@ -61,7 +64,7 @@ test("rendered ACP login script starts a new account when clicked", async () => 
   assert.equal(box.hidden, false);
   assert.equal(popup.location, "https://accounts.google.com/o/oauth2/auth?state=test");
   // DOM is built with textContent/properties, never innerHTML with server data.
-  assert.equal(box.children.find((n) => n.href)?.href, "https://accounts.google.com/o/oauth2/auth?state=test");
+  assert.equal(findAnchor(box)?.href, "https://accounts.google.com/o/oauth2/auth?state=test");
 });
 
 async function reset(profiles = []) {

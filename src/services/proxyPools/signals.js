@@ -231,7 +231,7 @@ async function sendProxyRotate(poolEntry, { status, reason, fetchFn, now }) {
         status,
         reason: String(reason || "").slice(0, 120),
       }),
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(15000),
     });
     await res?.body?.cancel().catch(() => {});
     return { sent: true, status: res?.status || 0 };

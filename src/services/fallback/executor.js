@@ -88,7 +88,7 @@ function nextFallbackRequestId() {
 
 export const MAX_REQUEST_DISPATCHES = 3;
 export const REQUEST_DEADLINE_MS = 300000;
-export const OPENCODE_WARP_ROTATE_WAIT_MS = 4000;
+export const OPENCODE_WARP_ROTATE_WAIT_MS = 12000;
 
 function abortableSleep(ms, signal) {
   if (ms <= 0) return Promise.resolve();

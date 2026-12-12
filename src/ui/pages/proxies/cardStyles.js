@@ -21,6 +21,7 @@ export const PROXY_CARD_CSS = `      /* Editorial Proxy Grid */
         justify-content: space-between;
         align-items: stretch !important;
         width: 100% !important;
+        min-width: 0;
         box-sizing: border-box !important;
         padding: 0 !important;
         position: relative;
@@ -72,6 +73,7 @@ export const PROXY_CARD_CSS = `      /* Editorial Proxy Grid */
       /* Card Body */
       .proxy-card-body {
         width: 100% !important;
+        min-width: 0;
         box-sizing: border-box !important;
         flex: 1 1 auto;
         padding: 1rem 1rem 0.95rem;
@@ -84,6 +86,7 @@ export const PROXY_CARD_CSS = `      /* Editorial Proxy Grid */
         justify-content: space-between;
         gap: 0.65rem;
         flex-wrap: wrap;
+        min-width: 0;
         margin-bottom: 0.65rem;
       }
       .proxy-name {
@@ -96,10 +99,12 @@ export const PROXY_CARD_CSS = `      /* Editorial Proxy Grid */
         word-break: break-word;
       }
       .proxy-mode-badges {
-        display: inline-flex;
+        display: flex;
         align-items: center;
         gap: 0.35rem;
         flex-wrap: wrap;
+        max-width: 100%;
+        min-width: 0;
       }
       .proxy-mode-badges .pill {
         font-size: 0.72rem;
@@ -107,6 +112,14 @@ export const PROXY_CARD_CSS = `      /* Editorial Proxy Grid */
         font-weight: 800;
         border: 1.5px solid var(--border);
         box-shadow: 1px 1px 0 var(--shadow-ink);
+        box-sizing: border-box;
+        max-width: 100%;
+        flex-shrink: 1;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+        text-align: left;
+        line-height: 1.35;
       }
 
       /* Endpoint Box */

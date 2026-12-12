@@ -1,5 +1,23 @@
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-13
+
+Zenith Router v2.5.0 menghadirkan peningkatan keandalan routing proxy pool & Cloudflare WARP, dukungan plugin global terisolasi untuk Antigravity ACP, perbaikan responsivitas UI mobile/Safari, serta pembaruan mekanisme upgrade.
+
+### Fitur
+
+- **Full-Pool Sweep, WARP Wait & Lazy SSE Streaming (`opencode`)**: menyederhanakan routing proxy pool ke mode standar tunggal dengan sweep penuh, penantian kesiapan WARP, dan streaming status SSE secara lazy.
+- **Symlink Plugin Global Antigravity ACP**: menyertakan plugin `.gemini/config/plugins` global ke dalam folder home ACP terisolasi secara per-entri dan menggabungkan `config.json` plugin.
+- **Indikator `[PROXY]` di Log**: menampilkan penanda `[PROXY]` pada log ketika egress provider melewati proxy.
+- **Tata Letak Responsif Mobile & Safari**: penyempurnaan layout dashboard untuk perangkat mobile dan browser Safari.
+
+### Perbaikan
+
+- **UI Proxy Pool & Modal**: mencegah overflow/overlap badge mode pada kartu proxy pool (`cardStyles.js`), memperbaiki kurung kurawal `.modal-backdrop`, serta merapikan UI proxy.
+- **Proxy & WARP Cooldown**: menjaga status proxy agar tidak bocor ke model thinking, menyelesaikan status kesiapan WARP dari pool, menambahkan cooldown WARP 45 detik, serta membatasi `Retry-After` klien.
+- **Stabilitas ACP, Kiro & Hermes**: membersihkan prefix role assistant yang bocor di respons ACP, menghapus placeholder `[tool call]` di stream Kiro, membawa `Retry-After` melewati combo/stream failure Hermes, dan mendeteksi worker `opencode-bridge` stale lewat fingerprint template prompt.
+- **Sinkronisasi Kuota & Upgrade**: menyinkronkan semua provider tertaut secara massal, menekan kebocoran log terminal saat sinkronisasi kuota/menu CLI, serta mendukung macOS binary trust/`PATH` dan force-fetch target tag pada alur upgrade.
+
 ## [2.4.0] - 2026-12-07
 
 Zenith Router v2.4.0 menambahkan CLI wrapper lokal `agy-zenith` untuk Antigravity ACP beserta shortcut pemilihan akun, sinkronisasi katalog model dinamis untuk provider keyless, serta perbaikan stabilitas jaringan dan corrective retry ACP.

@@ -59,21 +59,8 @@ function encodeAccountHeader(name) {
 
 const sseEncoder = new TextEncoder();
 
-function reasoningSseFrame(requestId, model, line) {
-  const chunk = {
-    id: requestId,
-    object: "chat.completion.chunk",
-    created: Math.floor(Date.now() / 1000),
-    model,
-    choices: [
-      {
-        index: 0,
-        delta: { reasoning_content: `${line}\n` },
-        finish_reason: null,
-      },
-    ],
-  };
-  return `data: ${JSON.stringify(chunk)}\n\n`;
+function statusSseComment(line) {
+  return `: ${line}\n\n`;
 }
 
 function recordFailedOpencodeUsage(routed, { body, spec, c }) {
@@ -313,7 +300,7 @@ export async function relayClientRequest(c, spec) {
               })
             );
           }
-          safeEnqueue(reasoningSseFrame(requestId, body.model, line));
+          safeEnqueue(statusSseComment(line));
         }
       : undefined;
 
@@ -394,7 +381,7 @@ export async function relayClientRequest(c, spec) {
             }
 
             const via = settled.proxyEntry?.name || settled.proxyEntry?.url || `${settled.provider?.id || "upstream"}/${settled.targetModel}`;
-            safeEnqueue(reasoningSseFrame(requestId, body.model, `[zenith] connected via ${via}, streaming response...`));
+            safeEnqueue(statusSseComment(`[zenith] connected via ${via}, streaming response...`));
             const guarded = buildGuardedStreamResponse(settled, {
               c,
               spec,

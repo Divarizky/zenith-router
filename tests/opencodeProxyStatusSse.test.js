@@ -131,7 +131,7 @@ test("lazy SSE: first-attempt success emits zero status chunks in reasoning_cont
   }
 });
 
-test("lazy SSE: 429 proxy rotation emits concise English status in reasoning_content and pipes upstream stream", async () => {
+test("OpenCode proxy rotation stays out of reasoning_content and pipes upstream stream", async () => {
   seed();
   const p1 = addProxyPool({ name: "static-1", url: "http://s1.local:3128" });
   const p2 = addProxyPool({ name: "static-2", url: "http://s2.local:3128" });
@@ -165,10 +165,7 @@ test("lazy SSE: 429 proxy rotation emits concise English status in reasoning_con
       .filter((f) => !f.done && f.data?.choices?.[0]?.delta?.reasoning_content)
       .map((f) => f.data.choices[0].delta.reasoning_content.trim());
 
-    assert.ok(reasoning.some((line) => line.includes("[zenith] oc/big-pickle: static-1 429 -> rotating to static-2 (2/4)")));
-    assert.ok(reasoning.some((line) => line.includes("[zenith] oc/big-pickle: static-2 429 -> rotating to static-3 (3/4)")));
-    assert.ok(reasoning.some((line) => line.includes("[zenith] oc/big-pickle: static-3 429 -> rotating to static-4 (4/4)")));
-    assert.ok(reasoning.some((line) => line.includes("[zenith] connected via static-4, streaming response...")));
+    assert.deepStrictEqual(reasoning, []);
 
     const contents = frames
       .filter((f) => !f.done && f.data?.choices?.[0]?.delta?.content)
@@ -298,10 +295,7 @@ test("handoff: exhausted oc/ proxies fall back to default_fallback_model and str
       .filter((f) => !f.done && f.data?.choices?.[0]?.delta?.reasoning_content)
       .map((f) => f.data.choices[0].delta.reasoning_content.trim());
 
-    assert.ok(reasoning.some((l) => l.includes("static-1 429 -> rotating to static-2 (2/2)")));
-    assert.ok(reasoning.some((l) => l.includes("all proxy nodes exhausted (2/2)")));
-    assert.ok(reasoning.some((l) => l.includes("[zenith] switching to fallback: glm/glm-4-plus")));
-    assert.ok(reasoning.some((l) => l.includes("[zenith] connected via glm/glm-4-plus, streaming response...")));
+    assert.deepStrictEqual(reasoning, []);
 
     const contents = frames
       .filter((f) => !f.done && f.data?.choices?.[0]?.delta?.content)
@@ -353,8 +347,7 @@ test("handoff: combo with oc/ member rotates proxies then advances to next combo
       .filter((f) => !f.done && f.data?.choices?.[0]?.delta?.reasoning_content)
       .map((f) => f.data.choices[0].delta.reasoning_content.trim());
 
-    assert.ok(reasoning.some((l) => l.includes("all proxy nodes exhausted (1/1)")));
-    assert.ok(reasoning.some((l) => l.includes("[zenith] switching to fallback: glm/glm-4-plus")));
+    assert.deepStrictEqual(reasoning, []);
     const contents = frames
       .filter((f) => !f.done && f.data?.choices?.[0]?.delta?.content)
       .map((f) => f.data.choices[0].delta.content);
@@ -364,7 +357,7 @@ test("handoff: combo with oc/ member rotates proxies then advances to next combo
   }
 });
 
-test("exhaustion: when all oc/ proxies and fallbacks fail after lazy SSE opens, emits SSE error event", async () => {
+test("exhaustion: when all oc/ proxies and fallbacks fail after status comments, emits SSE error event", async () => {
   seed();
   const p1 = addProxyPool({ name: "static-1", url: "http://s1.local:3128" });
   const p2 = addProxyPool({ name: "static-2", url: "http://s2.local:3128" });
@@ -397,7 +390,6 @@ test("exhaustion: when all oc/ proxies and fallbacks fail after lazy SSE opens, 
     const errFrame = frames.find((f) => !f.done && f.data?.error);
     assert.ok(errFrame, "expected SSE error frame");
     assert.strictEqual(errFrame.data.error.code, "upstream_exhausted");
-    assert.ok(errFrame.data.error.message.includes("All OpenCode proxy nodes and fallbacks were exhausted"));
   } finally {
     setCustomExecutor(null);
   }

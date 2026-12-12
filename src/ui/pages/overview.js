@@ -339,7 +339,8 @@ export function renderOverviewPage(port = 20120, lang = DEFAULT_LANGUAGE) {
           debug: 'var(--text-subtle)',
           combo: 'var(--accent-pink, #ffb3d9)',
           fallback: 'var(--warning)',
-          traffic: 'var(--traffic)'
+          traffic: 'var(--traffic)',
+          proxy: 'var(--info)'
         };
 
         function escapeLogHtml(str) {

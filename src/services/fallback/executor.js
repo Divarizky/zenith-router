@@ -26,6 +26,7 @@ import {
   planProxyRotationEntries,
   getOpencodeEgressPolicy,
   getOpencodeScopedPoolIds,
+  maskProxyUrl,
   validateProxyAddress,
   notifyProxyRotate,
   signalProxy429,
@@ -368,6 +369,15 @@ export async function executeWithFallback({
 
     let res;
     const requestStartedAt = Date.now();
+    // Console log hanya menyebut proxy saat request benar-benar lewat proxy.
+    // Provider yang berjalan langsung tidak memunculkan baris [PROXY].
+    if (proxyUrl) {
+      const proxyLabel = proxyEntry?.name || maskProxyUrl(proxyUrl) || "proxy";
+      const proxyMode = proxyEntry ? "rotation" : resolveConnectionProxy(connection).source;
+      captureLine(
+        `[PROXY] request_id=${attemptId} provider=${provider.id} model=${modelId || "unknown"} via=${proxyLabel} mode=${proxyMode}`
+      );
+    }
     try {
       dispatchBudget.spend();
       res = await executor.execute({

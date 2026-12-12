@@ -8,6 +8,7 @@ import {
   DEFAULT_BRIDGE_PORT,
   DEFAULT_BRIDGE_HOST,
   DEFAULT_BRIDGE_URL,
+  BRIDGE_PROMPT_BUILD,
 } from "../bridge/opencode-bridge.js";
 
 let managedProcess = null;
@@ -100,20 +101,42 @@ export function findBunBinary({
 }
 
 /**
- * Check if the bridge HTTP endpoint is alive and responsive.
+ * Reads `/health` from a bridge endpoint.
+ *
+ * Returns the published build fingerprint alongside liveness so callers can
+ * detect a worker that is alive but running an outdated prompt template.
  */
-export async function isOpencodeBridgeRunning(baseUrl = DEFAULT_BRIDGE_URL) {
+export async function readBridgeHealth(baseUrl = DEFAULT_BRIDGE_URL) {
   try {
     const healthUrl = `${String(baseUrl).replace(/\/+$/, "")}/health`;
     const res = await fetch(healthUrl, {
       signal: AbortSignal.timeout(600),
     });
-    if (res.ok) {
-      const data = await res.json().catch(() => null);
-      return data?.bridge === "opencode-bun" || res.status === 200;
-    }
-  } catch {}
-  return false;
+    if (!res.ok) return { running: false, build: null };
+    const data = await res.json().catch(() => null);
+    return {
+      running: data?.bridge === "opencode-bun" || res.status === 200,
+      build: typeof data?.build === "string" ? data.build : null,
+    };
+  } catch {
+    return { running: false, build: null };
+  }
+}
+
+/**
+ * Check if the bridge HTTP endpoint is alive and responsive.
+ */
+export async function isOpencodeBridgeRunning(baseUrl = DEFAULT_BRIDGE_URL) {
+  const { running } = await readBridgeHealth(baseUrl);
+  return running;
+}
+
+/**
+ * A live bridge is only usable when it serves the current prompt template;
+ * otherwise its `# Your Model` header (and any other template text) is stale.
+ */
+export function isStaleBridgeBuild(build, expected = BRIDGE_PROMPT_BUILD) {
+  return build !== expected;
 }
 
 export function isOpencodeBridgeActive() {
@@ -134,10 +157,18 @@ export async function startOpencodeBridgeService({
 } = {}) {
   const url = `http://${host}:${port}`;
 
-  if (await isOpencodeBridgeRunning(url)) {
+  const live = await readBridgeHealth(url);
+  if (live.running) {
     bridgeActive = true;
-    if (!silent) captureLine(`[opencode-bridge] External bridge detected and active on ${url}`);
-    return { ok: true, url, external: true };
+    const stale = isStaleBridgeBuild(live.build);
+    if (stale) {
+      captureLine(
+        `[opencode-bridge] Stale bridge on ${url} (build ${live.build || "unknown"}, expected ${BRIDGE_PROMPT_BUILD}); restart it to load the current prompt template`
+      );
+    } else if (!silent) {
+      captureLine(`[opencode-bridge] External bridge detected and active on ${url}`);
+    }
+    return { ok: true, url, external: true, build: live.build, stale };
   }
 
   const bunBin = findBunBinary();

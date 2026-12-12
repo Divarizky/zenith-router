@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { OPENCODE_BASELINE_SYSTEM_PROMPT, DEFAULT_TOOLS, DEFAULT_TOOL_READ } from "./prompt.js";
 import { proxyFetch } from "../executors/proxy.js";
 
@@ -6,6 +9,23 @@ export const DEFAULT_BRIDGE_HOST = "127.0.0.1";
 export const DEFAULT_BRIDGE_URL = `http://${DEFAULT_BRIDGE_HOST}:${DEFAULT_BRIDGE_PORT}`;
 export const OPENCODE_UPSTREAM_URL = "https://opencode.ai/inference/openai/v1/chat/completions";
 export const OPENCODE_USER_AGENT = "opencode/latest/2.2.5/cli";
+
+/**
+ * Fingerprint of the prompt template this worker serves.
+ *
+ * A bridge left running from an older checkout keeps rendering the template it
+ * was started with — that is how a session ends up with a "# Your Model"
+ * header for a model it no longer uses. `/health` publishes this fingerprint so
+ * the supervisor can tell a current worker from a stale one.
+ */
+export const BRIDGE_PROMPT_BUILD = (() => {
+  try {
+    const promptPath = fileURLToPath(new URL("./prompt.js", import.meta.url));
+    return createHash("sha256").update(fs.readFileSync(promptPath)).digest("hex").slice(0, 12);
+  } catch {
+    return "unknown";
+  }
+})();
 
 const BASE62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
@@ -299,7 +319,7 @@ export async function handleBridgeRequest(
   const path = url.pathname;
 
   if (req.method === "GET" && (path === "/health" || path === "/")) {
-    return new Response(JSON.stringify({ status: "ok", bridge: "opencode-bun", version: "2.2.5" }), {
+    return new Response(JSON.stringify({ status: "ok", bridge: "opencode-bun", version: "2.2.5", build: BRIDGE_PROMPT_BUILD }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     });

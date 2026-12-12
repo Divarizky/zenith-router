@@ -10,6 +10,7 @@ import {
   DEFAULT_BRIDGE_PORT,
   DEFAULT_BRIDGE_URL,
   OPENCODE_USER_AGENT,
+  BRIDGE_PROMPT_BUILD,
 } from "../src/bridge/opencode-bridge.js";
 import {
   findBunBinary,
@@ -552,4 +553,26 @@ test("opencode bridge - buildOpenCodeHeaders reads incoming session header from 
 
   const explicit = buildOpenCodeHeaders({ "x-session-id": "ses_ignored" }, "ses_explicit");
   assert.strictEqual(explicit["x-session-id"], "ses_explicit", "sessionId eksplisit tetap menang atas header client");
+});
+
+test("opencode bridge - /health publishes the prompt-template build fingerprint", async () => {
+  const res = await handleBridgeRequest(new Request("http://127.0.0.1:20129/health"));
+  assert.strictEqual(res.status, 200);
+  const body = await res.json();
+  assert.strictEqual(body.bridge, "opencode-bun");
+  assert.match(BRIDGE_PROMPT_BUILD, /^[0-9a-f]{12}$/);
+  assert.strictEqual(body.build, BRIDGE_PROMPT_BUILD, "build fingerprint harus mencerminkan template yang dilayani worker ini");
+});
+
+test("opencode bridge - header model mengikuti model yang diminta, bukan default yang di-hardcode", () => {
+  const prepared = prepareOpenCodePayload({
+    model: "deepseek-v4.1-flash-free",
+    messages: [{ role: "user", content: "halo" }],
+  });
+  const system = prepared.messages[0].content;
+
+  assert.match(system, /- Name: deepseek-v4\.1-flash-free\n/);
+  assert.match(system, /- Model ID: deepseek-v4\.1-flash-free\n/);
+  assert.ok(!system.includes("glm-5.3-flash-free"), "template tidak boleh membekukan model default di header");
+  assert.ok(!system.includes("{{MODEL_NAME}}") && !system.includes("{{MODEL_ID}}"), "placeholder harus sudah ter-resolve");
 });

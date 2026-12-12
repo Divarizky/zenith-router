@@ -19,3 +19,6 @@ CLAUDE.md
 
 # Tangkapan sesi DeepSeek Web asli (bisa memuat data akun)
 tests/fixtures/deepseekWeb/private/
+
+# Orca runtime state (lokal saja)
+.the-orchest/

@@ -7,12 +7,10 @@ import { recordAntigravityAcpAccountCatalog, probeSessionPerModelThinking } from
 import { openAcpSession } from "./session.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { findAgyBinary, getAntigravityAcpWorker, workerRuntimeEnv } from "./workers.js";
+import { findAgyBinary, getAntigravityAcpWorker, minimalRuntimeEnv, workerRuntimeEnv } from "./workers.js";
 
 const execFileAsync = promisify(execFile);
-const MINIMAL_ENV = Object.freeze(process.platform === "win32"
-  ? { PATH: `${process.env.SystemRoot || "C:\\Windows"}\\System32;${process.env.SystemRoot || "C:\\Windows"}`, SYSTEMROOT: process.env.SystemRoot || "C:\\Windows" }
-  : { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" });
+const MINIMAL_ENV = Object.freeze(minimalRuntimeEnv());
 
 // Port of Troupe's antigravity_quota_message: the agent reports an exhausted quota as plain text.
 const QUOTA_TITLE = "Usage Limit Reached";
@@ -113,7 +111,7 @@ export function parseAntigravityAcpUsageReply(text) {
   // bucket and percentage columns have stable markers.
   const tableWindows = [];
   for (const line of text.split(/\r?\n/)) {
-    const match = line.trim().match(/^(.+?)\s+(Weekly Limit|Five Hour Limit)\s+Remaining\s+(\d+(?:\.\d+)?)%\s+(.+)$/i);
+    const match = line.trim().match(/^(.+?)\s+(Weekly Limit|Five Hour Limit)\s+Remaining\s+(\d+(?:\.\d+)?)%(?:\s+(.+))?$/i);
     if (!match) continue;
     const group = match[1].trim();
     const rawBucket = match[2].toLowerCase().startsWith("weekly") ? "weekly" : "5h";
@@ -126,7 +124,7 @@ export function parseAntigravityAcpUsageReply(text) {
       bucket: rawBucket,
       remainingPercent,
       usedPercent: Math.max(0, 100 - remainingPercent),
-      resetsAt: parseResetTimestamp(match[4].trim()),
+      resetsAt: match[4] ? parseResetTimestamp(match[4].trim()) : null,
     });
   }
   if (tableWindows.length > 0) return { windows: tableWindows, groupModels: {}, notes: null };

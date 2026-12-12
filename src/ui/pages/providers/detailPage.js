@@ -279,7 +279,7 @@ export function renderProviderDetailPage(port, idOrAlias, query = {}, lang = DEF
                 </form>`
                 : ""
             }
-            ${isAcp ? `<button type="button" class="btn-nb btn-nb-primary" ${acpProfiles[0] ? `data-open="Login" data-hint="Login" data-hint-code="Login" data-cancel="Batal" data-waiting="Menunggu" data-callback-failed="Gagal" data-failed="Gagal" data-invalid="Tidak valid" data-placeholder="Kode" data-submit="Kirim"` : ""} onclick="zrAgyAcpLogin('', this)">+ Tambah Akun</button>` : p.noAuth ? "" : `<button type="button" class="btn-nb btn-nb-primary" onclick="openModal('add-account-modal')">+ Tambah Akun</button>`}
+            ${isAcp ? `<button type="button" class="btn-nb btn-nb-primary" data-open="Login" data-hint="Login" data-hint-code="Login" data-cancel="Batal" data-waiting="Menunggu" data-callback-failed="Gagal" data-failed="Gagal" data-invalid="Tidak valid" data-placeholder="Kode" data-submit="Kirim" onclick="zrAgyAcpLogin('', this)">+ Tambah Akun</button>` : p.noAuth ? "" : `<button type="button" class="btn-nb btn-nb-primary" onclick="openModal('add-account-modal')">+ Tambah Akun</button>`}
             ${
               p.isCustom
                 ? `<form action="/dashboard/providers/custom/delete" method="POST" style="display:inline;margin:0;" data-confirm="Hapus custom provider ini beserta semua akun dan modelnya?">

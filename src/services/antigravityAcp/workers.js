@@ -38,13 +38,32 @@ export function serverArgsFor(binary) {
   return process.platform === "linux" && name === "agy_acp_server.par" ? ["--uid="] : [];
 }
 
+/** Fixed login argv for a resolved binary; agy CLI uses terminal auth (`acp --login`), standalone ACP servers use ACP authenticate. */
+export function loginArgsFor(binary) {
+  if (typeof binary !== "string") return [];
+  const name = binary.split(/[\\/]/).at(-1).toLowerCase();
+  if (name === "agy" || name === "agy.exe") return ["acp", "--login"];
+  return serverArgsFor(binary);
+}
+
+export function loginModeFor(binary) {
+  if (typeof binary !== "string") return "acp-authenticate";
+  const name = binary.split(/[\\/]/).at(-1).toLowerCase();
+  return name === "agy" || name === "agy.exe" ? "terminal" : "acp-authenticate";
+}
+
 /** Binary discovery remains constrained to trusted, absolute paths. */
 function candidatePaths() {
   if (discoveryPathsOverride) return discoveryPathsOverride;
   const home = os.homedir();
   const candidates = [];
   if (process.env.ZENITH_AGY_ACP_SERVER && path.isAbsolute(process.env.ZENITH_AGY_ACP_SERVER)) candidates.push(process.env.ZENITH_AGY_ACP_SERVER);
-  for (const name of SERVER_NAMES) candidates.push(path.join(home, ".local", "bin", name), `/usr/local/bin/${name}`, `/usr/bin/${name}`);
+  for (const name of SERVER_NAMES) {
+    candidates.push(path.join(home, ".local", "bin", name), `/usr/local/bin/${name}`, `/usr/bin/${name}`);
+    if (process.platform === "darwin") {
+      candidates.push(`/opt/homebrew/bin/${name}`, `/Applications/Antigravity.app/Contents/Resources/app/bin/${name}`);
+    }
+  }
   // Android Studio ships the official server here; each directory is still checked by findAgyBinary (owner/mode/parent).
   const studio = path.join(home, ".android", "studio", "agent", "binaries", "antigravity-acp");
   const arch = process.arch === "arm64" ? "arm64" : "x86_64";
@@ -63,12 +82,37 @@ function candidatePaths() {
  * group is this user's own primary group, which is the default on Linux (umask 002, private user group).
  * Any other group could let someone else swap the binary.
  */
-function isTrustedWriteMode(info) {
+/**
+ * Other-writable is never trusted. Group-writable is accepted only when the owner is this user and the
+ * group is this user's own primary group, which is the default on Linux (umask 002, private user group).
+ * On macOS (darwin), Homebrew/system directories like /opt/homebrew/bin and /usr/local/bin are commonly
+ * 0775 owned by user/root with group admin (80) or wheel (0) while the user's primary gid is staff (20).
+ */
+export function isTrustedWriteMode(info, { platform = process.platform, isParent = false } = {}) {
   if (info.mode & 0o002) return false;
   if (!(info.mode & 0o020)) return true;
   const uid = process.getuid?.();
   const gid = process.getgid?.();
+  if (platform === "darwin") {
+    const groups = process.getgroups?.() || [];
+    if (uid !== undefined && info.uid === uid && (info.gid === gid || groups.includes(info.gid))) return true;
+    if (isParent && info.uid === 0 && (info.gid === 0 || info.gid === 80)) return true;
+    return false;
+  }
   return uid !== undefined && info.uid === uid && info.gid === gid;
+}
+
+export function minimalRuntimeEnv(platform = process.platform) {
+  if (platform === "win32") {
+    const root = process.env.SystemRoot || "C:\\Windows";
+    return { PATH: `${root}\\System32;${root}`, SYSTEMROOT: root };
+  }
+  const pathValue = platform === "darwin"
+    ? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    : "/usr/bin:/bin";
+  const env = { PATH: pathValue, LANG: "C.UTF-8" };
+  if (platform === "darwin" && process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
+  return env;
 }
 
 export async function findAgyBinary() {
@@ -80,7 +124,7 @@ export async function findAgyBinary() {
       if (!info.isFile() || (process.platform !== "win32" && (!(info.mode & 0o111) || !isTrustedWriteMode(info)))) continue;
       if (process.platform !== "win32") {
         const parent = await stat(path.dirname(resolved));
-        if (!parent.isDirectory() || !isTrustedWriteMode(parent)) continue;
+        if (!parent.isDirectory() || !isTrustedWriteMode(parent, { isParent: true })) continue;
       }
       return resolved;
     } catch {}
@@ -222,8 +266,8 @@ async function deriveAccountWorker(accountId, agy) {
     workerId: workerIdForAccount(accountId), namespace: workerIdForAccount(accountId), launcher: agy,
     launcherArgs: Object.freeze(serverArgsFor(agy)),
     loginLauncher: agy,
-    loginLauncherArgs: Object.freeze(serverArgsFor(agy)),
-    loginMode: "acp-authenticate",
+    loginLauncherArgs: Object.freeze(loginArgsFor(agy)),
+    loginMode: loginModeFor(agy),
     authMethodId: "oauth-personal",
     workspace: paths.workspace, isolatedHome: paths.home, appData: paths.appdata,
   });
@@ -305,7 +349,7 @@ export async function verifyAntigravityAcpWorkerHealth(workerId) {
     }
     if (process.platform !== "win32") {
       const parent = await stat(path.dirname(resolved));
-      if (!parent.isDirectory() || !isTrustedWriteMode(parent)) {
+      if (!parent.isDirectory() || !isTrustedWriteMode(parent, { isParent: true })) {
         return { ok: false, reason: "unsafe_binary" };
       }
     }

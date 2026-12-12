@@ -10,7 +10,7 @@ import { setAntigravityAcpWorkerLoaderForTests } from "../src/services/antigravi
 import {
   parseLoopbackRedirect, validatePastedCallback, resetAntigravityAcpLoginForTests,
   setAntigravityAcpLoginDependenciesForTests, startAntigravityAcpLogin, submitAntigravityAcpLogin,
-  getAntigravityAcpLoginStatus,
+  getAntigravityAcpLoginStatus, cancelAntigravityAcpLogin,
 } from "../src/services/antigravityAcp/login.js";
 
 const ID = "c".repeat(32);
@@ -54,12 +54,12 @@ function fakeAgy({ url, sent, env }) {
 
 const okClient = async () => ({ cwd: "/tmp", async initialize() { return { protocolVersion: 1 }; }, async newSession() { return { sessionId: "s" }; }, async close() {} });
 
-async function setup() {
+async function setup(workerOverrides = {}) {
   resetAntigravityAcpLoginForTests();
   initDb(":memory:");
   resetAntigravityAcpRuntimeStateForTests();
   await setAntigravityAcpProfiles([{ id: ID, name: "p", enabled: true }]);
-  setAntigravityAcpWorkerLoaderForTests(async () => [WORKER]);
+  setAntigravityAcpWorkerLoaderForTests(async () => [{ ...WORKER, ...workerOverrides }]);
 }
 test.afterEach(async () => {
   resetAntigravityAcpLoginForTests(); setAntigravityAcpWorkerLoaderForTests(null);
@@ -213,4 +213,37 @@ test("windows fails closed: no process is spawned and no new account is left", a
   assert.equal(spawned, 0);
   const again = await startAntigravityAcpLogin("b", ID);
   assert.notEqual(again.code, "login_busy");
+});
+
+test("terminal login mode accepts antigravity.google callback URL on darwin, linux, and win32", async () => {
+  const oauthUrl = "https://accounts.google.com/o/oauth2/auth?client_id=f&state=s&redirect_uri=" + encodeURIComponent("https://antigravity.google/oauth-callback");
+  for (const platform of ["darwin", "linux", "win32"]) {
+    resetAntigravityAcpLoginForTests();
+    await setup({ loginMode: "terminal", loginLauncherArgs: ["acp", "--login"] });
+    const { EventEmitter } = await import("node:events");
+    const { PassThrough } = await import("node:stream");
+    setAntigravityAcpLoginDependenciesForTests({
+      platform,
+      spawn: (_cmd, _args, options) => {
+        if (platform === "win32") {
+          assert.equal(Boolean(options.env.SYSTEMROOT), true);
+        } else {
+          assert.equal(Boolean(options.env.BROWSER), true);
+        }
+        const child = new EventEmitter();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.stdin = { write() {}, end() {}, destroy() {} };
+        child.kill = () => { queueMicrotask(() => child.emit("exit", 0, null)); };
+        queueMicrotask(() => child.stdout.write(`Open this link:\n\n  ${oauthUrl}\n`));
+        return child;
+      },
+      createClient: okClient,
+    });
+    const r = await startAntigravityAcpLogin("b", ID);
+    assert.equal(r.ok, true, `expected ok on ${platform}`);
+    assert.equal(r.authorizationUrl, oauthUrl);
+    assert.equal(r.callback, null);
+    cancelAntigravityAcpLogin({ attemptId: r.attemptId, binding: "b" });
+  }
 });

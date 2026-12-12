@@ -214,6 +214,24 @@ Claude and GPT models  Five Hour Limit Remaining  100%  1970-01-01 07:00 WIB`);
   assert.equal(windows[0].resetsAt, "2026-12-08T07:59:00.000Z");
   assert.equal(windows[3].resetsAt, null);
   assert.equal(parseResetTimestamp("1970-01-01 07:00 WIB"), null);
+
+  const withoutReset = parseAntigravityAcpUsageReply(`Quota:
+Gemini Models          Weekly Limit Remaining     51%   2026-12-14 20:02 WIB
+Claude and GPT models  Weekly Limit Remaining     100%  
+Claude and GPT models  Five Hour Limit Remaining  100%  `);
+  assert.equal(withoutReset.windows.length, 3);
+  assert.deepEqual(withoutReset.windows[1], {
+    label: "Claude and GPT models · Weekly",
+    group: "Claude and GPT models",
+    groupKey: "claude_gpt",
+    bucket: "weekly",
+    remainingPercent: 100,
+    usedPercent: 0,
+    resetsAt: null,
+  });
+  assert.equal(withoutReset.windows[2].groupKey, "claude_gpt");
+  assert.equal(withoutReset.windows[2].bucket, "5h");
+  assert.equal(withoutReset.windows[2].resetsAt, null);
 });
 
 test("f3. standalone agy usage fallback runs when ACP does not advertise usage", async () => {

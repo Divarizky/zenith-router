@@ -1,8 +1,4 @@
-import { getAntigravityAcpWorker, workerRuntimeEnv } from "./workers.js";
-
-const MINIMAL_ENV = Object.freeze(process.platform === "win32"
-  ? { PATH: `${process.env.SystemRoot || "C:\\Windows"}\\System32;${process.env.SystemRoot || "C:\\Windows"}`, SYSTEMROOT: process.env.SystemRoot || "C:\\Windows" }
-  : { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" });
+import { getAntigravityAcpWorker, minimalRuntimeEnv, workerRuntimeEnv } from "./workers.js";
 
 /**
  * Resolve an exact deployment worker ID and adapt the trusted transport
@@ -27,7 +23,7 @@ export async function createAntigravityAcpClient(workerId, createTransport, { si
       args: worker.launcherArgs || [],
       cwd: worker.workspace,
       env: {
-        ...MINIMAL_ENV,
+        ...minimalRuntimeEnv(),
         ...workerRuntimeEnv(worker),
       },
     });

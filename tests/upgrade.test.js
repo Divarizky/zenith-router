@@ -375,3 +375,29 @@ test("GET /dashboard - a new release renders the badge with its upgrade button",
   const button = banner.children.find((c) => c.tag === "button" && c.textContent === "Upgrade");
   assert.ok(button, "tombol Upgrade tersedia pada mode auto");
 });
+
+test("upgrade - failed fetch --tags falls back to targeted --force tag fetch before local fallback", async () => {
+  resetUpgradeState();
+  const calls = [];
+  setUpgradeExec(async (cmd, args) => {
+    calls.push(`${cmd} ${args.join(" ")}`);
+    if (args[0] === "rev-parse" && args[1] === "--is-inside-work-tree") return { stdout: "true\n", stderr: "" };
+    if (args[0] === "status") return { stdout: "", stderr: "" };
+    if (args[0] === "fetch" && args[1] === "--tags") throw new Error("would clobber existing tag");
+    if (args[0] === "fetch" && args.includes("--force")) return { stdout: "", stderr: "" };
+    if (args[0] === "rev-parse" && args.includes("refs/tags/v9.9.9")) return { stdout: "a".repeat(40) + "\n", stderr: "" };
+    if (args[0] === "rev-parse" && args[1] === "v9.9.9^{commit}") return { stdout: "a".repeat(40) + "\n", stderr: "" };
+    if (args[0] === "rev-parse" && args[1] === "HEAD") return { stdout: "0".repeat(40) + "\n", stderr: "" };
+    return { stdout: "", stderr: "" };
+  });
+  setUpgradeManifestFetcher(goodManifest);
+  setUpgradeRunner(() => {});
+  setSelfExit(() => {});
+
+  const backupDir = tmpBackupDir();
+  const result = await runUpgrade("v9.9.9", { backupDir });
+  assert.strictEqual(result.ok, true);
+  assert.ok(calls.some((c) => c === "git fetch origin refs/tags/v9.9.9:refs/tags/v9.9.9 --force"));
+  fs.rmSync(backupDir, { recursive: true, force: true });
+  resetUpgradeState();
+});

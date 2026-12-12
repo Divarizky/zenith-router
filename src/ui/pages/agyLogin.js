@@ -157,19 +157,23 @@ const LOGIN_SCRIPT = String.raw`
     window.zrAgyAcpCancel();
     popup = window.open('about:blank', '_blank');
     post('/dashboard/providers/antigravity/login/start', id ? { accountId: id } : {}).then(function (r) {
-      if (r.error || !r.attemptId) { if (popup) popup.close(); popup = null; return alert(t.failed); }
+      if (r.error || !r.attemptId) { if (popup) popup.close(); popup = null; return alert((t.failed || 'Gagal') + (r.error ? ' (' + r.error + ')' : '')); }
       attemptId = r.attemptId;
       if (popup) popup.location = r.authorizationUrl;
       box().hidden = false;
       var b = box(); b.innerHTML = '';
       function el(tag, props) { var e = document.createElement(tag); Object.keys(props || {}).forEach(function (k) { e[k] = props[k]; }); return e; }
+      var topRow = el('div', { className: 'acp-login-top' });
       var link = el('a', { className: 'btn-nb', target: '_blank', rel: 'noopener', href: r.authorizationUrl, textContent: t.open });
-      var hint = el('p', { className: 'hint', textContent: r.callback ? t.hint : t.hintCode });
-      var input = el('input', { id: 'agy-acp-code', type: 'text', autocomplete: 'off', className: 'search-cli-input', placeholder: t.placeholder });
+      var note = el('span', { id: 'agy-acp-login-msg', className: 'hint', textContent: t.waiting });
+      topRow.appendChild(link); topRow.appendChild(note);
+      var hint = el('p', { className: 'hint acp-login-hint', textContent: r.callback ? t.hint : t.hintCode });
+      var formRow = el('div', { className: 'acp-login-form' });
+      var input = el('input', { id: 'agy-acp-code', type: 'text', autocomplete: 'off', className: 'acp-login-input', placeholder: r.callback ? t.placeholder : t.placeholderCode });
       var submit = el('button', { type: 'button', className: 'btn-nb', id: 'agy-acp-submit', textContent: t.submit });
       var cancel = el('button', { type: 'button', className: 'btn-nb', id: 'agy-acp-cancel', textContent: t.cancel });
-      var note = el('span', { id: 'agy-acp-login-msg', className: 'hint', textContent: t.waiting });
-      [link, hint, input, submit, cancel, note].forEach(function (n) { b.appendChild(n); });
+      formRow.appendChild(input); formRow.appendChild(submit); formRow.appendChild(cancel);
+      [topRow, hint, formRow].forEach(function (n) { b.appendChild(n); });
       var myAttempt = attemptId;
       var poll = setInterval(function () {
         if (attemptId !== myAttempt) return clearInterval(poll);
@@ -205,7 +209,7 @@ const LOGIN_SCRIPT = String.raw`
 
 export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(), active, lang, notice } = {}) {
   const tr = (key) => t(`agyAcp.${key}`, {}, lang);
-  const loginAttrs = `data-open="${escapeHtml(tr("open_login"))}" data-hint="${escapeHtml(tr("login_hint"))}" data-hint-code="${escapeHtml(tr("login_hint_code"))}" data-cancel="${escapeHtml(tr("cancel"))}" data-waiting="${escapeHtml(tr("login_waiting"))}" data-callback-failed="${escapeHtml(tr("callback_failed"))}" data-failed="${escapeHtml(tr("login_failed"))}" data-invalid="${escapeHtml(tr("invalid_code"))}" data-placeholder="${escapeHtml(tr("code_placeholder"))}" data-submit="${escapeHtml(tr("submit_code"))}"`;
+  const loginAttrs = `data-open="${escapeHtml(tr("open_login"))}" data-hint="${escapeHtml(tr("login_hint"))}" data-hint-code="${escapeHtml(tr("login_hint_code"))}" data-cancel="${escapeHtml(tr("cancel"))}" data-waiting="${escapeHtml(tr("login_waiting"))}" data-callback-failed="${escapeHtml(tr("callback_failed"))}" data-failed="${escapeHtml(tr("login_failed"))}" data-invalid="${escapeHtml(tr("invalid_code"))}" data-placeholder="${escapeHtml(tr("code_placeholder"))}" data-placeholder-code="${escapeHtml(tr("code_placeholder_terminal"))}" data-submit="${escapeHtml(tr("submit_code"))}"`;
 
   const rows = accounts.map((account) => {
     const status = STATUS_KEYS[account.status] ? account.status : "unavailable";
@@ -244,7 +248,13 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
   const noticeKey = NOTICE_CODES.has(notice) ? notice : null;
   return `<div class="card channel-strips-card" id="akun">
     <style>
-      .acp-cli-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card, #27272a); }
+      .acp-cli-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: var(--text); }
+      .acp-cli-row code { background: var(--surface); color: var(--text); overflow-wrap: anywhere; }
+      #agy-acp-login:not([hidden]) { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px; border-top: 1px solid var(--border); background: var(--surface-2); }
+      .acp-login-top { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+      .acp-login-hint { margin: 0; }
+      .acp-login-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+      .acp-login-input { flex: 1 1 260px; min-width: 0; }
       @media (max-width: 640px) { .acp-cli-row { grid-template-columns: 1fr; } }
     </style>
     <div class="block-header-strip">
@@ -253,25 +263,25 @@ export function renderAgyAuthChannels({ accounts = listAntigravityAcpProfiles(),
     </div>
     ${noticeKey ? `<p class="hint" style="padding: 10px 18px 0;">${escapeHtml(tr(noticeKey))}</p>` : ""}
     ${rows}
-    <section style="padding: 14px 18px; border-top: 1px solid var(--border); background: var(--bg, #18181b); color: var(--text, #f4f4f5);">
+    <section style="padding: 14px 18px; border-top: 1px solid var(--border); background: var(--surface); color: var(--text);">
       <header style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
         <strong>${escapeHtml(tr("cli_title"))}</strong>
-        <span style="padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--muted, #71717a); font-size: 10px; font-weight: 800; letter-spacing: 0.04em;">${escapeHtml(tr("cli_badge"))}</span>
+        <span style="padding: 3px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-muted); font-size: 10px; font-weight: 800; letter-spacing: 0.04em;">${escapeHtml(tr("cli_badge"))}</span>
       </header>
-      <p class="hint" style="margin: 6px 0 10px; color: var(--muted, #71717a);">${escapeHtml(tr("cli_hint"))}</p>
+      <p class="hint" style="margin: 6px 0 10px; color: var(--text-muted);">${escapeHtml(tr("cli_hint"))}</p>
       <div style="display: grid; gap: 6px;">
         <div class="acp-cli-row">
-          <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_interactive"))}</strong><code style="color: var(--text, #f4f4f5); overflow-wrap: anywhere;">agy-zenith</code><span style="color: var(--muted, #71717a); font-size: 11px;">${escapeHtml(tr("cli_note_interactive"))}</span>
+          <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_interactive"))}</strong><code>agy-zenith</code><span style="color: var(--text-muted); font-size: 11px;">${escapeHtml(tr("cli_note_interactive"))}</span>
         </div>
         <div class="acp-cli-row">
-          <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_headless"))}</strong><code style="color: var(--text, #f4f4f5); overflow-wrap: anywhere;">agy-zenith -p "..."</code><span style="color: var(--muted, #71717a); font-size: 11px;">${escapeHtml(tr("cli_note_headless"))}</span>
+          <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_headless"))}</strong><code>agy-zenith -p "..."</code><span style="color: var(--text-muted); font-size: 11px;">${escapeHtml(tr("cli_note_headless"))}</span>
         </div>
         <div class="acp-cli-row">
-          <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_status"))}</strong><code style="color: var(--text, #f4f4f5); overflow-wrap: anywhere;">agy-zenith --list-accounts</code><span style="color: var(--muted, #71717a); font-size: 11px;">${escapeHtml(tr("cli_note_status"))}</span>
+          <strong style="font-size: 12px;">${escapeHtml(tr("cli_row_status"))}</strong><code>agy-zenith --list-accounts</code><span style="color: var(--text-muted); font-size: 11px;">${escapeHtml(tr("cli_note_status"))}</span>
         </div>
       </div>
     </section>
-    <div id="agy-acp-login" hidden style="padding: 14px 18px;"></div>
+    <div id="agy-acp-login" hidden></div>
   </div>${LOGIN_SCRIPT}`;
 }
 

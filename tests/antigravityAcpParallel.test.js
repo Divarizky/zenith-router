@@ -14,6 +14,8 @@ import {
 } from "../src/services/antigravityAcp/profiles.js";
 import {
   accountPaths,
+  isTrustedWriteMode,
+  minimalRuntimeEnv,
   verifyAntigravityAcpWorkerHealth,
   setAntigravityAcpWorkerLoaderForTests,
   setAntigravityAcpAutoDiscoveryForTests,
@@ -333,4 +335,23 @@ test("d. login sandbox rollback: cancelling startAntigravityAcpLogin removes all
   }
   assert.deepEqual(afterCancel, []);
   assert.deepEqual(getAntigravityAcpProfiles(), []);
+});
+
+test("e. darwin binary trust and minimalRuntimeEnv handle Homebrew/macOS permissions and PATH", () => {
+  const uid = process.getuid?.() ?? 501;
+  const gid = process.getgid?.() ?? 20;
+  // Other-writable is never trusted on any platform
+  assert.equal(isTrustedWriteMode({ mode: 0o777, uid, gid }, { platform: "darwin", isParent: true }), false);
+  assert.equal(isTrustedWriteMode({ mode: 0o777, uid, gid }, { platform: "linux", isParent: true }), false);
+  // macOS root:admin (0775) parent directory is trusted on darwin, rejected on linux
+  assert.equal(isTrustedWriteMode({ mode: 0o775, uid: 0, gid: 80 }, { platform: "darwin", isParent: true }), true);
+  assert.equal(isTrustedWriteMode({ mode: 0o775, uid: 0, gid: 80 }, { platform: "linux", isParent: true }), false);
+  // Non-parent binary owned by root:admin 0775 is still rejected unless owned by user
+  assert.equal(isTrustedWriteMode({ mode: 0o775, uid: 0, gid: 80 }, { platform: "darwin", isParent: false }), false);
+
+  const macEnv = minimalRuntimeEnv("darwin");
+  assert.ok(macEnv.PATH.includes("/opt/homebrew/bin"));
+  assert.ok(macEnv.PATH.includes("/usr/local/bin"));
+  const linuxEnv = minimalRuntimeEnv("linux");
+  assert.equal(linuxEnv.PATH, "/usr/bin:/bin");
 });

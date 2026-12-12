@@ -11,7 +11,7 @@ import { inspectAntigravityAcpAccountQuota } from "./quota.js";
 import pkg from "../../../package.json" with { type: "json" };
 import { createAntigravityAcpClient } from "./client.js";
 import { createAntigravityAcpTransport } from "./transport.js";
-import { getAntigravityAcpWorker, isPendingAntigravityAcpAccount, workerRuntimeEnv } from "./workers.js";
+import { getAntigravityAcpWorker, isPendingAntigravityAcpAccount, minimalRuntimeEnv, workerRuntimeEnv } from "./workers.js";
 import { isValidAccountId, workerIdForAccount } from "./accounts.js";
 import {
   acquireAntigravityAcpAccountUse,
@@ -279,7 +279,8 @@ function failRecord(record, code = "login_failed") {
 
 function finishUrl(record, url) {
   if (record.terminal || record.url) return;
-  const { callback, ok } = callbackFromAuthorizationUrl(url);
+  const acpMode = record.worker.loginMode === "acp-authenticate";
+  const { callback, ok } = acpMode ? callbackFromAuthorizationUrl(url) : { callback: null, ok: true };
   if (!ok) { failRecord(record, "login_callback_invalid"); return; }
   clearTimer(record.settleTimer);
   clearTimer(record.urlTimer);
@@ -586,18 +587,16 @@ export async function startAntigravityAcpLogin(binding, accountId) {
         failRecord(record, "login_unavailable");
         return genericFailure("login_unavailable");
       }
-      const env = currentPlatform() === "win32"
-        ? { PATH: `${process.env.SystemRoot || "C:\\Windows"}\\System32;${process.env.SystemRoot || "C:\\Windows"}`, SYSTEMROOT: process.env.SystemRoot || "C:\\Windows" }
-        : { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" };
+      const env = minimalRuntimeEnv(currentPlatform());
       Object.assign(env, workerRuntimeEnv(record.worker));
-      if (currentPlatform() !== "win32" && record.worker.loginMode === "acp-authenticate") {
+      if (currentPlatform() !== "win32" && (record.worker.loginMode === "acp-authenticate" || record.worker.loginMode === "terminal")) {
         record.shimDir = await createBrowserShim();
         if (!record.shimDir) { failRecord(record, "login_unavailable"); return genericFailure("login_unavailable"); }
         env.PATH = `${record.shimDir}:${env.PATH}`;
         env.BROWSER = path.join(record.shimDir, "xdg-open");
         // agy ACP checks for a graphical display before invoking its browser opener.
         if (!env.DISPLAY && !env.WAYLAND_DISPLAY) env.DISPLAY = ":0";
-        startShimWatcher(record);
+        if (record.worker.loginMode === "acp-authenticate") startShimWatcher(record);
       }
       child = spawnFn(record.worker.loginLauncher, record.worker.loginLauncherArgs || [], {
         cwd: record.worker.workspace,

@@ -205,11 +205,16 @@ export async function runUpgrade(tag, { backupDir } = {}) {
     // Tanpa --force: git menolak tag remote yang berbeda dari tag lokal dengan nama sama.
     await git(["fetch", "--tags", "origin"]);
   } catch (err) {
-    if (!(await tagExists(tag))) {
-      throw new Error(`fetch gagal dan tag ${tag} tidak ada di lokal: ${err.message}`);
+    try {
+      // Tag target sudah divalidasi TAG_PATTERN; perbarui tag target saja jika ada konflik tag remote.
+      await git(["fetch", "origin", `refs/tags/${tag}:refs/tags/${tag}`, "--force"]);
+    } catch (err2) {
+      if (!(await tagExists(tag))) {
+        throw new Error(`fetch gagal dan tag ${tag} tidak ada di lokal: ${err2.message}`);
+      }
+      // Tag sudah dikenal lokal: upgrade tetap jalan meski jaringan putus.
+      logLine(`fetch gagal, memakai tag lokal ${tag}: ${err.message}`);
     }
-    // Tag sudah dikenal lokal: upgrade tetap jalan meski jaringan putus.
-    logLine(`fetch gagal, memakai tag lokal ${tag}: ${err.message}`);
   }
   if (!(await tagExists(tag))) {
     throw new Error(`tag ${tag} tidak ditemukan di repo`);

@@ -13,7 +13,7 @@ import {
   setAntigravityAcpEnabled,
   setAntigravityAcpProfiles,
 } from "../src/services/antigravityAcp/profiles.js";
-import { setAntigravityAcpWorkerLoaderForTests } from "../src/services/antigravityAcp/workers.js";
+import { minimalRuntimeEnv, setAntigravityAcpWorkerLoaderForTests } from "../src/services/antigravityAcp/workers.js";
 import { renderProviderDetailPage } from "../src/ui/pages/providers.js";
 import { renderAgyAuthChannels } from "../src/ui/pages/agyLogin.js";
 import {
@@ -95,8 +95,7 @@ test("happy path uses the trusted login launcher, verifies ACP v1, and marks the
       assert.equal(command, WORKER.loginLauncher);
       assert.deepEqual(args, WORKER.loginLauncherArgs);
       assert.deepEqual(options.env, {
-        PATH: "/usr/bin:/bin",
-        LANG: "C.UTF-8",
+        ...minimalRuntimeEnv(process.platform),
         HOME: WORKER.isolatedHome,
         GEMINI_HOME: `${WORKER.isolatedHome}/.gemini`,
         AGY_ACP_FORCE_FILE_STORAGE: "1",
@@ -216,9 +215,11 @@ test("dashboard renders a per-account login control on the ACP provider and no G
   assert.match(authChannelsHtml, /NATIVE · ISOLATED/);
   assert.match(authChannelsHtml, /Pakai akun Zenith langsung lewat CLI resmi agy/);
   assert.match(authChannelsHtml, /Interaktif \(TUI\)/);
+  assert.match(authChannelsHtml, /agy-zenith --1/);
   assert.match(authChannelsHtml, /agy-zenith --list-accounts/);
   assert.match(authChannelsHtml, /atau agy-zenith -p \/usage/);
-  assert.match(authChannelsHtml, /var\(--bg, #18181b\)/);
+  assert.match(authChannelsHtml, /var\(--surface-2\)/);
+  assert.doesNotMatch(authChannelsHtml, /var\(--card, #27272a\)|var\(--bg, #18181b\)|var\(--muted, #71717a\)/);
   const englishAgyCli = renderAgyAuthChannels({ lang: "en", accounts: [{ id: ID, name: "primary", enabled: true, active: true, status: "ready" }] });
   assert.match(englishAgyCli, /LOCAL CLI \(agy-zenith\)/);
   assert.match(englishAgyCli, /Interactive \(TUI\)/);
@@ -738,7 +739,7 @@ test("official ACP login failures: initialize error, authenticate error, and mis
 
 test("agy CLI is eligible for discovery", async () => {
   await withRealWorkers(async ({ dir, workers }) => {
-    const { writeFile, chmod } = await import("node:fs/promises");
+    const { writeFile, chmod, realpath } = await import("node:fs/promises");
     const pathMod = await import("node:path");
     const cli = pathMod.join(dir, "agy");
     await writeFile(cli, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
@@ -746,7 +747,7 @@ test("agy CLI is eligible for discovery", async () => {
     workers.setAntigravityAcpAutoDiscoveryForTests([cli]);
     await setAntigravityAcpProfiles([ACCOUNT]);
     const [worker] = await workers.getAntigravityAcpWorkers();
-    assert.equal(worker.launcher, cli);
+    assert.equal(worker.launcher, await realpath(cli));
     assert.deepEqual(worker.launcherArgs, ["acp"]);
     assert.equal(workers.accountHasLoginFile(ID), false);
     const tokenPath = workers.accountPaths(ID).agyTokenFile;
@@ -774,5 +775,27 @@ test(".par binary is discovered and gets --uid= on Linux only; plain binary gets
     assert.deepEqual(workers.serverArgsFor("/x/agy_acp_server"), []);
     assert.deepEqual(workers.serverArgsFor("/x/agy"), ["acp"]);
     assert.deepEqual(workers.serverArgsFor("C:\\tools\\agy.exe"), ["acp"]);
+    assert.deepEqual(workers.loginArgsFor("/x/agy_acp_server"), []);
+    assert.deepEqual(workers.loginArgsFor("/x/agy"), ["acp", "--login"]);
+    assert.deepEqual(workers.loginArgsFor("C:\\tools\\agy.exe"), ["acp", "--login"]);
+    assert.equal(workers.loginModeFor("/x/agy_acp_server"), "acp-authenticate");
+    assert.equal(workers.loginModeFor("/x/agy"), "terminal");
+    assert.equal(workers.loginModeFor("C:\\tools\\agy.exe"), "terminal");
+  });
+});
+
+test("agy CLI derives terminal login mode with acp --login", async () => {
+  await withRealWorkers(async ({ dir, workers }) => {
+    const { writeFile, chmod } = await import("node:fs/promises");
+    const pathMod = await import("node:path");
+    const agy = pathMod.join(dir, "agy");
+    await writeFile(agy, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    await chmod(agy, 0o700);
+    workers.setAntigravityAcpAutoDiscoveryForTests([agy]);
+    await setAntigravityAcpProfiles([ACCOUNT]);
+    const [worker] = await workers.getAntigravityAcpWorkers();
+    assert.deepEqual(worker.launcherArgs, ["acp"]);
+    assert.deepEqual(worker.loginLauncherArgs, ["acp", "--login"]);
+    assert.equal(worker.loginMode, "terminal");
   });
 });

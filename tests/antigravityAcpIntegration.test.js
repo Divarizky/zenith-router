@@ -1459,3 +1459,68 @@ test("tools bridge streaming: buffers split <zenith_tool_call> tags without leak
   const finalFrame = frames.find((f) => f.choices?.[0]?.finish_reason !== null);
   assert.equal(finalFrame.choices[0].finish_reason, "tool_calls");
 });
+
+test("emits OpenAI-standard usage in non-streaming and streaming responses when include_usage is true", async () => {
+  await reset([TWO_PROFILES[0]]);
+  const makeClient = () => {
+    const { client } = fakeToolsClient({
+      initialize: async () => ({ protocolVersion: 1, agentCapabilities: {} }),
+      chunks: ["Hello"],
+    });
+    const origPrompt = client.prompt.bind(client);
+    client.prompt = async (params) => {
+      const res = await origPrompt(params);
+      return { ...res, usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 40, reasoningTokens: 10 } };
+    };
+    return client;
+  };
+
+  // Non-streaming includes usage
+  const nonStreamRes = await executeAntigravityAcp({
+    body: { ...BODY, messages: [{ role: "user", content: "hi" }], stream: false },
+    createClient: async () => makeClient(),
+  });
+  assert.equal(nonStreamRes.status, 200);
+  const nonStreamJson = await nonStreamRes.json();
+  assert.deepEqual(nonStreamJson.usage, {
+    prompt_tokens: 120,
+    completion_tokens: 30,
+    total_tokens: 150,
+  });
+
+  // Streaming with stream_options.include_usage: true emits usage chunk before [DONE]
+  const streamWithUsageRes = await executeAntigravityAcp({
+    body: { ...BODY, messages: [{ role: "user", content: "hi" }], stream: true, stream_options: { include_usage: true } },
+    createClient: async () => makeClient(),
+  });
+  assert.equal(streamWithUsageRes.status, 200);
+  const sseWithUsage = await streamWithUsageRes.text();
+  const framesWithUsage = sseWithUsage
+    .split("\n\n")
+    .map((line) => line.replace(/^data:\s*/, "").trim())
+    .filter((line) => line && line !== "[DONE]")
+    .map((line) => JSON.parse(line));
+  const finishIdx = framesWithUsage.findIndex((f) => f.choices?.[0]?.finish_reason === "stop");
+  assert.ok(finishIdx >= 0);
+  const usageFrame = framesWithUsage[finishIdx + 1];
+  assert.deepEqual(usageFrame.choices, []);
+  assert.deepEqual(usageFrame.usage, {
+    prompt_tokens: 120,
+    completion_tokens: 30,
+    total_tokens: 150,
+  });
+
+  // Streaming without include_usage does not emit usage chunk
+  const streamNoUsageRes = await executeAntigravityAcp({
+    body: { ...BODY, messages: [{ role: "user", content: "hi" }], stream: true },
+    createClient: async () => makeClient(),
+  });
+  assert.equal(streamNoUsageRes.status, 200);
+  const sseNoUsage = await streamNoUsageRes.text();
+  const framesNoUsage = sseNoUsage
+    .split("\n\n")
+    .map((line) => line.replace(/^data:\s*/, "").trim())
+    .filter((line) => line && line !== "[DONE]")
+    .map((line) => JSON.parse(line));
+  assert.equal(framesNoUsage.some((f) => f.usage !== undefined), false);
+});

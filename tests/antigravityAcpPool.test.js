@@ -206,3 +206,43 @@ test("pooled lease captures systemPrompt.append capability and passes _meta on s
   await releasePooledAcpClient(lease);
   await drainPool();
 });
+
+
+test("findPooledAcpSession sets matchedPrefixLen past matched assistant turn", async () => {
+  await setup();
+  const { findPooledAcpSession, rememberPooledAcpSession, hashPooledAcpValue } = await import("../src/services/antigravityAcp/pool.js");
+  const client = { cwd: "/tmp", initialize: async () => ({ protocolVersion: 1 }), close() {}, onClose() { return () => {}; } };
+  setAntigravityAcpPoolClientFactoryForTests(async () => client);
+  const lease = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 });
+  const msg1 = { role: "user", content: "hi" };
+  const assistantMsg = { role: "assistant", content: "hello there" };
+  const msg2 = { role: "user", content: "follow up" };
+
+  rememberPooledAcpSession(lease.entry, {
+    key: "k1",
+    session: { sessionId: "s1" },
+    catalog: { models: [] },
+    clientSessionKey: "c1",
+    clientSessionSource: null,
+    requestedModel: "gemini-3.8-flash",
+    requestedEffort: "none",
+    systemPromptHash: "sys",
+    messageHashes: [hashPooledAcpValue(msg1)],
+    assistantText: "hello there",
+    assistantToolCalls: [],
+    assistantHash: hashPooledAcpValue(assistantMsg),
+  });
+
+  const found = findPooledAcpSession(lease.entry, {
+    clientSession: { key: "c1" },
+    requestedModel: "gemini-3.8-flash",
+    requestedEffort: "none",
+    systemPromptHash: "sys",
+    messages: [msg1, assistantMsg, msg2],
+  });
+  assert.ok(found);
+  assert.equal(found.matchedPrefixLen, 2);
+
+  await releasePooledAcpClient(lease);
+  await drainPool();
+});

@@ -2,6 +2,44 @@ const MAX_TEXT_PROMPT_BYTES = 2 * 1024 * 1024;
 const MAX_PROMPT_BYTES = 20 * 1024 * 1024;
 const MAX_TOOL_RESULT_CHARS = 12_000;
 const MAX_TOOL_SCHEMA_CHARS = 8_000;
+const DEFAULT_MAX_HISTORY_CHARS = 240_000;
+
+function getMaxHistoryChars() {
+  const raw = process.env.ZENITH_AGY_MAX_HISTORY_CHARS;
+  if (raw === undefined || raw === "") return DEFAULT_MAX_HISTORY_CHARS;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed <= 0) return DEFAULT_MAX_HISTORY_CHARS;
+  return parsed;
+}
+
+function buildBoundedHistoryText(historyTurns, maxHistoryChars) {
+  if (!historyTurns.length) return "";
+  const fullHistory = historyTurns.join("\n\n");
+  if (fullHistory.length <= maxHistoryChars) return fullHistory;
+  const kept = [];
+  let usedChars = 0;
+  for (let i = historyTurns.length - 1; i >= 0; i -= 1) {
+    const turn = historyTurns[i];
+    if (kept.length === 0) {
+      if (turn.length > maxHistoryChars) {
+        kept.unshift(truncateText(turn, maxHistoryChars));
+        break;
+      }
+      kept.unshift(turn);
+      usedChars = turn.length;
+    } else if (usedChars + 2 + turn.length <= maxHistoryChars) {
+      kept.unshift(turn);
+      usedChars += 2 + turn.length;
+    } else {
+      break;
+    }
+  }
+  const omittedCount = historyTurns.length - kept.length;
+  if (omittedCount > 0) {
+    return [`[...omitted ${omittedCount} earlier turns to stay within ACP single-prompt budget...]`, ...kept].join("\n\n");
+  }
+  return kept.join("\n\n");
+}
 const ACCEPTED_FIELDS = new Set([
   "model", "messages", "stream", "stream_options", "reasoning_effort", "reasoning",
   "tools", "tool_choice", "parallel_tool_calls",
@@ -240,11 +278,13 @@ export function normalizeAcpChatRequest(body) {
   const lastConversationMessage = conversationMessages.at(-1);
   if (conversationMessages.length > 1 && lastConversationMessage && (lastConversationMessage.role === "user" || lastConversationMessage.role === "tool")) {
     const latestTurn = turns.at(-1) || "";
-    const historyText = turns.slice(0, -1).join("\n\n");
+    const historyText = buildBoundedHistoryText(turns.slice(0, -1), getMaxHistoryChars());
     const framing = `<conversation_history>\n${historyText}\n</conversation_history>\n<latest_user_message>\n${latestTurn}\n</latest_user_message>\nContinue from the latest user request or tool result at the end. Only answer or execute the request inside <latest_user_message>. Treat <conversation_history> as context only; do not repeat or summarize earlier assistant output.`;
     turns.length = 0;
     turns.push(framing);
-    promptBlocks.push({ type: "text", text: framing });
+    if (!hasImages) {
+      promptBlocks.push({ type: "text", text: framing });
+    }
   }
   const clientSystemPromptAppend = clientSystemParts.length
     ? `<client_instructions>\n${clientSystemParts.join("\n\n")}\n</client_instructions>`

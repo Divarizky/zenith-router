@@ -114,6 +114,18 @@ function errorFrame(code, message) {
   return sseFrame({ error: { message, type: "upstream_error", code } });
 }
 
+export function formatOpenAiUsage({ inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, reasoningTokens = 0 } = {}) {
+  const promptTokens = inputTokens;
+  const completionTokens = outputTokens;
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: promptTokens + completionTokens,
+    ...(cacheReadTokens > 0 ? { prompt_tokens_details: { cached_tokens: cacheReadTokens } } : {}),
+    ...(reasoningTokens > 0 ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } } : {}),
+  };
+}
+
 function createStreamingResponse({ client, sessionId, body, signal, accountId, accountName, bucket, release, releaseTopology, inputTokens = 0, startTime = Date.now(), pooled = false, thinkingLevel = "none", hasTools = false, sessionCache = null }) {
   const id = `chatcmpl-acp-${randomUUID()}`;
   const created = Math.floor(Date.now() / 1000);
@@ -156,13 +168,25 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
   };
   const finishError = (code, message) => finish(`${errorFrame(code, message)}data: [DONE]\n\n`);
   let releaseCalled = false;
+  const computeStreamUsage = () => {
+    const output = `${outputText}\n${reasoningText}\n${toolCallText}`;
+    const usage = acpUsage;
+    return {
+      inputTokens: usage?.inputTokens || inputTokens,
+      outputTokens: usage?.outputTokens || estimateTokens(output),
+      cacheReadTokens: usage?.cacheReadTokens || 0,
+      cacheWriteTokens: usage?.cacheWriteTokens || 0,
+      reasoningTokens: usage?.reasoningTokens || estimateTokens(reasoningText),
+      estimated: !usage,
+    };
+  };
   const recordStreamUsage = () => {
     if (usageRecorded) return;
     usageRecorded = true;
     const output = `${outputText}\n${reasoningText}\n${toolCallText}`;
     if (!promptDispatched && !output) return;
-    const usage = acpUsage;
-    recordUsage({ provider: "antigravity", model: body.model, inputTokens: usage?.inputTokens || inputTokens, outputTokens: usage?.outputTokens || estimateTokens(output), cacheReadTokens: usage?.cacheReadTokens || 0, cacheWriteTokens: usage?.cacheWriteTokens || 0, reasoningTokens: usage?.reasoningTokens || estimateTokens(reasoningText), durationMs: Date.now() - startTime, estimated: !usage });
+    const usage = computeStreamUsage();
+    recordUsage({ provider: "antigravity", model: body.model, ...usage, durationMs: Date.now() - startTime });
   };
   const releaseOnce = (options) => {
     if (releaseCalled) return;
@@ -350,13 +374,17 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           if (sessionCache) {
             rememberPooledAcpSession(sessionCache.entry, {
               ...sessionCache,
+              matchedPrefixLen: null,
               messageHashes: sessionCache.baseMessages.map(hashPooledAcpValue),
               assistantText: outputText,
               assistantToolCalls: emittedToolCalls,
               assistantHash: hashPooledAcpValue({ role: "assistant", content: outputText }),
             });
           }
-          finish(`${sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}data: [DONE]\n\n`);
+          const usageChunk = body.stream_options?.include_usage === true
+            ? sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [], usage: formatOpenAiUsage(computeStreamUsage()) })
+            : "";
+          finish(`${sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}${usageChunk}data: [DONE]\n\n`);
         } catch (error) {
           turnError = error;
           if (!consumerCancelled && !settled) {
@@ -576,7 +604,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
         thinkingLevel: level || "none",
         systemPromptAppliedViaMeta,
         promptCapabilities: session.promptCapabilities || poolLease?.promptCapabilities,
-        sessionCache: sessionReuseAllowed && poolLease ? { entry: poolLease.entry, key: sessionCacheKey, session, catalog, clientSessionKey: clientSession.key || "anonymous", clientSessionSource: clientSession.source ?? null, requestedModel, requestedEffort, systemPromptHash, messageHashes: cachedSession?.messageHashes || [], assistantHash: cachedSession?.assistantHash || null, assistantText: cachedSession?.assistantText ?? null, assistantToolCalls: cachedSession?.assistantToolCalls || [] } : null,
+        sessionCache: sessionReuseAllowed && poolLease ? { entry: poolLease.entry, key: sessionCacheKey, session, catalog, clientSessionKey: clientSession.key || "anonymous", clientSessionSource: clientSession.source ?? null, requestedModel, requestedEffort, systemPromptHash, matchedPrefixLen: cachedSession?.matchedPrefixLen ?? null, messageHashes: cachedSession?.messageHashes || [], assistantHash: cachedSession?.assistantHash || null, assistantText: cachedSession?.assistantText ?? null, assistantToolCalls: cachedSession?.assistantToolCalls || [] } : null,
         reusedSession: Boolean(cachedSession),
       };
       keepClient = true;
@@ -738,6 +766,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
     if (ready.sessionCache) {
       rememberPooledAcpSession(ready.poolLease.entry, {
         ...ready.sessionCache,
+        matchedPrefixLen: null,
         baseMessages: body.messages,
         messageHashes: body.messages.map(hashPooledAcpValue),
         assistantText: typeof message.content === "string" ? message.content : "",
@@ -745,16 +774,19 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
         assistantHash: hashPooledAcpValue(message),
       });
     }
-    recordUsage({
-      provider: "antigravity",
-      model: body.model,
+    const usageNumbers = {
       inputTokens: acpUsage?.inputTokens || inputTokens,
       outputTokens: acpUsage?.outputTokens || estimateTokens(`${text}\n${collector.reasoning()}\n${JSON.stringify(parsed.toolCalls || [])}`),
       cacheReadTokens: acpUsage?.cacheReadTokens || 0,
       cacheWriteTokens: acpUsage?.cacheWriteTokens || 0,
       reasoningTokens: acpUsage?.reasoningTokens || estimateTokens(collector.reasoning()),
-      durationMs: Date.now() - startTime,
       estimated: !acpUsage,
+    };
+    recordUsage({
+      provider: "antigravity",
+      model: body.model,
+      ...usageNumbers,
+      durationMs: Date.now() - startTime,
     });
     return new Response(JSON.stringify({
       id: `chatcmpl-acp-${randomUUID()}`,
@@ -762,6 +794,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
       created: Math.floor(Date.now() / 1000),
       model: body.model,
       choices: [{ index: 0, message: { ...message, ...(collector.reasoning() ? { reasoning_content: collector.reasoning() } : {}) }, finish_reason: finalFinishReason }],
+      usage: formatOpenAiUsage(usageNumbers),
     }), {
       status: 200,
       headers: {

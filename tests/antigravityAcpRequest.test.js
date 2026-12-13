@@ -147,3 +147,71 @@ test("serializes client system messages in prompt blocks and bounds tool history
   assert.match(result.promptText, /truncated/);
   assert.ok(result.promptText.length < 15_000);
 });
+
+test("enforces ZENITH_AGY_MAX_HISTORY_CHARS budget without truncating latest_user_message", () => {
+  const prev = process.env.ZENITH_AGY_MAX_HISTORY_CHARS;
+  try {
+    process.env.ZENITH_AGY_MAX_HISTORY_CHARS = "120";
+    const result = normalizeAcpChatRequest({
+      model: "gemini-3.8-flash",
+      messages: [
+        { role: "user", content: "first-turn-alpha-" + "x".repeat(50) },
+        { role: "assistant", content: "second-turn-beta-" + "y".repeat(50) },
+        { role: "user", content: "recent-history-gamma" },
+        { role: "assistant", content: "recent-history-delta" },
+        { role: "user", content: "LATEST_USER_MESSAGE_" + "z".repeat(300) },
+      ],
+    });
+    assert.equal(result.ok, true);
+    assert.match(result.promptText, /\[\.\.\.omitted 2 earlier turns to stay within ACP single-prompt budget\.\.\.\]/);
+    assert.doesNotMatch(result.promptText, /first-turn-alpha/);
+    assert.doesNotMatch(result.promptText, /second-turn-beta/);
+    assert.match(result.promptText, /recent-history-gamma/);
+    assert.match(result.promptText, /recent-history-delta/);
+    assert.match(result.promptText, new RegExp(`LATEST_USER_MESSAGE_${"z".repeat(300)}`));
+
+    process.env.ZENITH_AGY_MAX_HISTORY_CHARS = "40";
+    const singleLong = normalizeAcpChatRequest({
+      model: "gemini-3.8-flash",
+      messages: [
+        { role: "user", content: "H".repeat(200) },
+        { role: "user", content: "KEEP_ME_" + "L".repeat(200) },
+      ],
+    });
+    assert.equal(singleLong.ok, true);
+    assert.match(singleLong.promptText, /\[\.\.\.truncated \d+ chars\.\.\.\]/);
+    assert.match(singleLong.promptText, new RegExp(`KEEP_ME_${"L".repeat(200)}`));
+
+    process.env.ZENITH_AGY_MAX_HISTORY_CHARS = "-10";
+    const fallback = normalizeAcpChatRequest({
+      model: "gemini-3.8-flash",
+      messages: [
+        { role: "user", content: "A".repeat(100) },
+        { role: "user", content: "B".repeat(50) },
+      ],
+    });
+    assert.equal(fallback.ok, true);
+    assert.doesNotMatch(fallback.promptText, /omitted/);
+  } finally {
+    if (prev === undefined) delete process.env.ZENITH_AGY_MAX_HISTORY_CHARS;
+    else process.env.ZENITH_AGY_MAX_HISTORY_CHARS = prev;
+  }
+});
+
+test("does not duplicate prior text blocks when hasImages is true in multi-turn framing", () => {
+  const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const result = normalizeAcpChatRequest({
+    model: "gemini-3.8-flash",
+    messages: [
+      { role: "user", content: "Earlier unique text" },
+      { role: "assistant", content: "Earlier reply" },
+      { role: "user", content: [{ type: "text", text: "What is in this image?" }, { type: "image_url", image_url: { url: tinyPng } }] },
+    ],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.hasImages, true);
+  const textBlocks = result.promptBlocks.filter((b) => b.type === "text").map((b) => b.text);
+  assert.equal(textBlocks.some((t) => t.includes("<conversation_history>")), false);
+  assert.equal(textBlocks.filter((t) => t.includes("Earlier unique text")).length, 1);
+  assert.equal(result.promptBlocks.some((b) => b.type === "image"), true);
+});

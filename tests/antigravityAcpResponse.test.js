@@ -65,7 +65,7 @@ test("stream parser suppresses monologue before tool calls", () => {
   parser.flush();
   assert.equal(calls.length, 1);
   assert.equal(text.join(""), "");
-  assert.equal(parseZenithToolCalls(input).text, "");
+  assert.equal(parseZenithToolCalls(input).text, "Let me inspect this first.");
 });
 
 test("stream parser reports unclosed and invalid tool-call tags without leaking XML", () => {

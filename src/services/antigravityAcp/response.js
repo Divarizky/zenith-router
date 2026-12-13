@@ -178,7 +178,7 @@ export function parseZenithToolCalls(rawText) {
   }
   const cleaned = stripLeakedRolePrefixes(stripLeakedToolResults(out));
   return {
-    text: toolCalls.length > 0 ? "" : cleaned,
+    text: cleaned.trim(),
     toolCalls,
     malformed,
   };

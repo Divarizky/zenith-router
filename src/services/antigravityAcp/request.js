@@ -239,7 +239,10 @@ export function normalizeAcpChatRequest(body) {
   const conversationMessages = body.messages.filter((message) => message?.role !== "system" && message?.role !== "developer");
   const lastConversationMessage = conversationMessages.at(-1);
   if (conversationMessages.length > 1 && lastConversationMessage && (lastConversationMessage.role === "user" || lastConversationMessage.role === "tool")) {
-    const framing = "The transcript above is conversation history. Continue from the latest user request or tool result at the end; do not repeat or summarize earlier assistant output. Fulfill that latest request directly.";
+    const latestTurn = turns.at(-1) || "";
+    const historyText = turns.slice(0, -1).join("\n\n");
+    const framing = `<conversation_history>\n${historyText}\n</conversation_history>\n<latest_user_message>\n${latestTurn}\n</latest_user_message>\nContinue from the latest user request or tool result at the end. Only answer or execute the request inside <latest_user_message>. Treat <conversation_history> as context only; do not repeat or summarize earlier assistant output.`;
+    turns.length = 0;
     turns.push(framing);
     promptBlocks.push({ type: "text", text: framing });
   }

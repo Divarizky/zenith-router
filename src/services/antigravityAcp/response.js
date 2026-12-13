@@ -221,11 +221,21 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
   let inLeakedResult = false;
   let hasEmittedText = false;
   let atLineStart = true;
+  // Text before the first tool tag may be an Agy planning monologue. Keep it
+  // reversible until we know whether this turn is a tool turn; otherwise it
+  // would already have leaked through the streaming content delta.
+  let pendingBeforeTool = "";
+  let sawToolCall = false;
   const emitText = (chunk) => {
     if (!chunk) return;
     hasEmittedText = true;
     atLineStart = chunk.endsWith("\n");
     onText?.(chunk);
+  };
+  const emitOrHoldBeforeTool = (chunk) => {
+    if (!chunk) return;
+    if (parseToolCalls && !hasEmittedText) pendingBeforeTool += chunk;
+    else emitText(chunk);
   };
   const stripBeforeTag = (segment) => (
     atLineStart
@@ -303,7 +313,14 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
             buf = buf.slice(close.index + close[0].length);
             inTag = false;
             const toolCall = parseToolCallPayload(inner);
-            if (toolCall) onToolCall?.(toolCall);
+            if (toolCall) {
+              sawToolCall = true;
+              pendingBeforeTool = "";
+              // Subsequent text belongs to the next model segment, not the
+              // discarded pre-tool planning prefix.
+              hasEmittedText = true;
+              onToolCall?.(toolCall);
+            }
             else onMalformed?.();
             continue;
           }
@@ -362,7 +379,7 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
           continue;
         }
         if (callMatch) {
-          if (callIdx > 0) emitText(stripBeforeTag(buf.slice(0, callIdx)));
+          if (callIdx > 0) emitOrHoldBeforeTool(stripBeforeTag(buf.slice(0, callIdx)));
           buf = buf.slice(callIdx + callMatch[0].length);
           inTag = true;
           continue;
@@ -379,7 +396,7 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
         const holdFrom = Math.max(0, Math.min(labelHoldFrom, buf.length - prefixHold, assistantHoldStart(buf)));
         const safeLen = holdFrom;
         if (safeLen > 0) {
-          emitText(buf.slice(0, safeLen));
+          emitOrHoldBeforeTool(buf.slice(0, safeLen));
           buf = buf.slice(safeLen);
         }
         if (overflow()) break;
@@ -392,22 +409,38 @@ export function createToolCallStreamParser({ onText, onToolCall, onMalformed, on
         inLeakedResult = false;
       } else if (inTag) {
         onMalformed?.();
+        const prefix = pendingBeforeTool;
+        pendingBeforeTool = "";
         buf = "";
+        if (prefix) emitText(prefix);
       } else if (buf) {
         const candidate = buf.search(ZENITH_TOOL_RESULT_CANDIDATE_RE);
         if (candidate >= 0) {
           const prefixStart = resultPrefixStart(buf, candidate);
           const safePrefix = stripBeforeTag(buf.slice(0, prefixStart));
           const finalPrefix = hasEmittedText ? safePrefix : stripLeakedRolePrefixes(safePrefix);
-          if (finalPrefix) emitText(finalPrefix);
+          if (finalPrefix) emitText(pendingBeforeTool + finalPrefix);
+          pendingBeforeTool = "";
         } else {
           const safe = stripLeakedToolResults(buf);
           const finalSafe = hasEmittedText
             ? safe.replace(atLineStart ? ASSISTANT_BEFORE_TAG_RE : /\r?\n[ \t]*assistant:[ \t]*$/i, "")
             : stripLeakedRolePrefixes(safe);
-          if (finalSafe) emitText(finalSafe);
+          if (finalSafe) {
+            if (sawToolCall) {
+              // A tool turn has no user-facing prose; the pending prefix is
+              // internal planning text and must not become content.
+              pendingBeforeTool = "";
+            } else {
+              emitText(pendingBeforeTool + finalSafe);
+              pendingBeforeTool = "";
+            }
+          }
         }
         buf = "";
+      } else if (pendingBeforeTool && !sawToolCall) {
+        emitText(pendingBeforeTool);
+        pendingBeforeTool = "";
       }
       inTag = false;
     },

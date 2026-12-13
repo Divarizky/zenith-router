@@ -4,7 +4,7 @@ import { app } from "../src/index.js";
 import { initDb, addConnection } from "../src/db/index.js";
 import { getAvailableModels, getProvider, getProviderModels } from "../src/providers/index.js";
 import { getModelSyncState, listSyncedModels } from "../src/services/modelOverrides.js";
-import { syncCodexModels } from "../src/services/codexModelSync.js";
+import { getCodexCliVersion, refreshCodexCliVersion, syncCodexCatalog, syncCodexModels } from "../src/services/codexModelSync.js";
 import { refreshProviderCatalog } from "../src/services/modelSync.js";
 import { saveOAuthConnection } from "../src/services/oauth/flows.js";
 
@@ -132,4 +132,41 @@ test("Detail provider codex menampilkan Sinkron Sekarang dan POST sync memperbar
   const failed = await refreshProviderCatalog("codex");
   assert.equal(failed.code, "upstream_error");
   assert.ok(getProviderModels(getProvider("codex")).some((m) => m.id === "gpt-latest"));
+});
+
+test("Codex CLI version otomatis mengambil versi terbaru dari npm dan mendukung env override", async (t) => {
+  initDb(":memory:");
+  const originalFetch = globalThis.fetch;
+  const originalEnv = process.env.ZENITH_CODEX_CLI_VERSION;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    if (originalEnv === undefined) delete process.env.ZENITH_CODEX_CLI_VERSION;
+    else process.env.ZENITH_CODEX_CLI_VERSION = originalEnv;
+  });
+
+  delete process.env.ZENITH_CODEX_CLI_VERSION;
+  addConnection({ provider: "codex", name: "test", auth_type: "oauth", credentials: creds });
+
+  let modelReq;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.includes("registry.npmjs.org/@openai/codex/latest")) {
+      return json({ version: "0.210.0" });
+    }
+    modelReq = { url: u, headers: init?.headers };
+    return json({ models: [{ slug: "gpt-6.3-astra", display_name: "GPT 6.3 Astra" }] });
+  };
+
+  const res = await syncCodexCatalog();
+  assert.equal(res.ok, true);
+  assert.equal(getCodexCliVersion(), "0.210.0");
+  assert.match(modelReq.url, /client_version=0\.210\.0/);
+  assert.equal(modelReq.headers.get("User-Agent"), "codex_cli_rs/0.210.0");
+  assert.equal(modelReq.headers.get("version"), "0.210.0");
+  assert.ok(listSyncedModels("codex").some((m) => m.model_id === "gpt-6.3-astra"));
+
+  // Env override mengambil prioritas tertinggi tanpa perlu fetch.
+  process.env.ZENITH_CODEX_CLI_VERSION = "0.250.0";
+  assert.equal(await refreshCodexCliVersion({ force: true }), "0.250.0");
+  assert.equal(getCodexCliVersion(), "0.250.0");
 });

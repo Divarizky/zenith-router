@@ -142,8 +142,8 @@ test("serializes client system messages in prompt blocks and bounds tool history
   assert.equal(result.ok, true);
   assert.equal(result.systemPromptAppend, result.toolSystemPromptAppend);
   assert.match(result.clientSystemPromptAppend, /^<client_instructions>\nUse concise output\.\n<\/client_instructions>$/);
-  assert.match(result.promptText, /^<client_instructions>[\s\S]*<\/client_instructions>\n\nuser: go/);
+  assert.match(result.promptText, /^<client_instructions>[\s\S]*<\/client_instructions>\n\n<conversation_history>[\s\S]*user: go/);
   assert.match(result.promptText, /<zenith_tool_call>/);
   assert.match(result.promptText, /truncated/);
-  assert.ok(result.promptText.length < 14_000);
+  assert.ok(result.promptText.length < 15_000);
 });

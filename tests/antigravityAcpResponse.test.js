@@ -56,6 +56,18 @@ test("parses tool calls before stripping subsequent leaked results", () => {
   assert.equal(text.join(""), "after");
 });
 
+test("stream parser suppresses monologue before tool calls", () => {
+  const text = [];
+  const calls = [];
+  const parser = createToolCallStreamParser({ onText: value => text.push(value), onToolCall: value => calls.push(value) });
+  const input = "assistant: Let me inspect this first. <zenith_tool_call>{\"name\":\"read\",\"arguments\":{}}</zenith_tool_call>";
+  for (let i = 0; i < input.length; i += 2) parser.push(input.slice(i, i + 2));
+  parser.flush();
+  assert.equal(calls.length, 1);
+  assert.equal(text.join(""), "");
+  assert.equal(parseZenithToolCalls(input).text, "");
+});
+
 test("stream parser reports unclosed and invalid tool-call tags without leaking XML", () => {
   const text = [];
   const malformed = [];

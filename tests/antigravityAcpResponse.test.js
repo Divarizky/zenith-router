@@ -75,7 +75,7 @@ test("stream parser reports unclosed and invalid tool-call tags without leaking 
   const parser = createToolCallStreamParser({ onText: value => text.push(value), onToolCall: value => calls.push(value), onMalformed: () => malformed.push(true) });
   parser.push('answer <zenith_tool_call>{"name":"read","arguments":{"path":"a\n b"}}濾</zenith_tool_call>');
   parser.flush();
-  assert.equal(text.join(""), "answer ");
+  assert.equal(text.join(""), "");
   assert.equal(calls.length, 1);
   assert.equal(malformed.length, 0);
 

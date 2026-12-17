@@ -1,0 +1,227 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { initDb } from "../src/db/index.js";
+import { recordUsage, getUsageStats } from "../src/services/usage.js";
+import {
+  findRtkBinary,
+  getRtkDbPath,
+  detectInstalledHarnesses,
+  previewRtkInit,
+  syncRtkHarnesses,
+  ensureRtkCliInstalled,
+  getRtkCliStats,
+  resetInstallStateForTest,
+} from "../src/services/rtkCli.js";
+import { app } from "../src/index.js";
+
+test("findRtkBinary & getRtkDbPath resolve cross-platform paths for win32, darwin, linux", () => {
+  const winBin = findRtkBinary({
+    platform: "win32",
+    home: "C:\\Users\\dev",
+    env: { PATH: "", LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local" },
+    existsSync: (p) => p.includes("rtk.exe") && p.includes("AppData"),
+  });
+  assert.ok(winBin && winBin.endsWith("rtk.exe"));
+
+  const macBin = findRtkBinary({
+    platform: "darwin",
+    home: "/Users/dev",
+    env: { PATH: "" },
+    existsSync: (p) => p === "/opt/homebrew/bin/rtk",
+  });
+  assert.strictEqual(macBin, "/opt/homebrew/bin/rtk");
+
+  const linuxDb = getRtkDbPath({
+    platform: "linux",
+    home: "/home/dev",
+    env: {},
+    existsSync: () => false,
+  });
+  assert.strictEqual(linuxDb, join("/home/dev", ".local", "share", "rtk", "history.db"));
+
+  const macDb = getRtkDbPath({
+    platform: "darwin",
+    home: "/Users/dev",
+    env: {},
+    existsSync: (p) => p.includes("Application Support"),
+  });
+  assert.strictEqual(macDb, join("/Users/dev", "Library", "Application Support", "rtk", "history.db"));
+
+  const winDb = getRtkDbPath({
+    platform: "win32",
+    home: "C:\\Users\\dev",
+    env: { LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local" },
+    existsSync: (p) => p.includes("AppData"),
+  });
+  assert.ok(winDb.includes("rtk") && winDb.endsWith("history.db"));
+});
+
+test("detectInstalledHarnesses marks newly detected harnesses when not yet synced", () => {
+  const harnesses = detectInstalledHarnesses({
+    platform: "linux",
+    home: "/home/dev",
+    env: { PATH: "" },
+    syncedIds: ["claude"],
+    existsSync: (p) => p === join("/home/dev", ".claude") || p === join("/home/dev", ".codex"),
+  });
+
+  const claude = harnesses.find((h) => h.id === "claude");
+  const codex = harnesses.find((h) => h.id === "codex");
+  const cursor = harnesses.find((h) => h.id === "cursor");
+
+  assert.strictEqual(claude.detected, true);
+  assert.strictEqual(claude.synced, true);
+  assert.strictEqual(claude.isNew, false);
+
+  assert.strictEqual(codex.detected, true);
+  assert.strictEqual(codex.synced, false);
+  assert.strictEqual(codex.isNew, true);
+
+  assert.strictEqual(cursor.detected, false);
+  assert.strictEqual(cursor.isNew, false);
+});
+
+test("previewRtkInit & syncRtkHarnesses run dry-run and init commands for selected harnesses", async () => {
+  const calls = [];
+  const execFile = async (bin, args) => {
+    calls.push({ bin, args });
+    return { stdout: `ok ${args.join(" ")}`, stderr: "" };
+  };
+  const baseOpts = {
+    platform: "linux",
+    home: "/home/dev",
+    env: { PATH: "/usr/local/bin" },
+    existsSync: (p) => p === "/usr/local/bin/rtk" || p === join("/home/dev", ".claude") || p === join("/home/dev", ".gemini", "settings.json"),
+    allowInTest: true,
+    execFile,
+  };
+
+  const preview = await previewRtkInit({ ...baseOpts, agents: ["claude", "gemini"] });
+  assert.strictEqual(preview.installed, true);
+  assert.strictEqual(preview.previews.length, 2);
+  assert.ok(preview.previews[0].dryRun);
+  assert.ok(calls[0].args.includes("--dry-run"));
+
+  const syncRes = await syncRtkHarnesses({ ...baseOpts, agents: ["claude"] });
+  assert.strictEqual(syncRes.ok, true);
+  assert.deepStrictEqual(syncRes.synced, ["claude"]);
+  assert.deepStrictEqual(calls.at(-1).args, ["init", "-g", "--agent", "claude"]);
+});
+
+test("ensureRtkCliInstalled supports brew on Unix and prebuilt fallback on Windows", async () => {
+  resetInstallStateForTest();
+  const commands = [];
+  let installed = false;
+  const unixState = await ensureRtkCliInstalled({
+    platform: "linux",
+    home: "/home/dev",
+    env: { PATH: "/home/linuxbrew/.linuxbrew/bin" },
+    allowInTest: true,
+    existsSync: (p) => {
+      if (p === "/home/linuxbrew/.linuxbrew/bin/brew") return true;
+      if (installed && p === "/home/linuxbrew/.linuxbrew/bin/rtk") return true;
+      return false;
+    },
+    runCommand: async (cmd, args) => {
+      commands.push([cmd, ...args]);
+      installed = true;
+      return { stdout: "ok", stderr: "" };
+    },
+  });
+  assert.strictEqual(unixState.status, "installed");
+  assert.strictEqual(unixState.method, "brew");
+  assert.deepStrictEqual(commands[0], ["/home/linuxbrew/.linuxbrew/bin/brew", "install", "rtk-ai/tap/rtk"]);
+
+  resetInstallStateForTest();
+  let winInstalled = false;
+  const winState = await ensureRtkCliInstalled({
+    platform: "win32",
+    home: "C:\\Users\\dev",
+    env: { PATH: "", LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local" },
+    allowInTest: true,
+    existsSync: (p) => winInstalled && p.includes("rtk.exe"),
+    installWindowsPrebuilt: async () => {
+      winInstalled = true;
+      return "C:\\Users\\dev\\AppData\\Local\\rtk\\bin\\rtk.exe";
+    },
+  });
+  assert.strictEqual(winState.status, "installed");
+  assert.strictEqual(winState.method, "github-release");
+});
+
+test("getRtkCliStats parses rtk gain JSON and falls back to SQLite history.db", async () => {
+  resetInstallStateForTest();
+  const fromJson = await getRtkCliStats({
+    platform: "linux",
+    env: { PATH: "/usr/local/bin" },
+    existsSync: (p) => p === "/usr/local/bin/rtk",
+    allowInTest: true,
+    bypassCache: true,
+    execFile: async () => ({
+      stdout: JSON.stringify({
+        summary: { total_commands: 12, input_tokens: 10000, output_tokens: 3000, saved_tokens: 7000, savings_pct: 70 },
+        top_commands: [{ command: "git diff", count: 5, saved_tokens: 4000 }],
+      }),
+    }),
+  });
+  assert.strictEqual(fromJson.available, true);
+  assert.strictEqual(fromJson.savedTokens, 7000);
+  assert.strictEqual(fromJson.savingsPct, 70);
+  assert.strictEqual(fromJson.topCommands[0].command, "git diff");
+
+  const tmpDir = mkdtempSync(join(tmpdir(), "rtk-db-"));
+  const dbPath = join(tmpDir, "history.db");
+  try {
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE commands (id INTEGER PRIMARY KEY, command TEXT, input_tokens INTEGER, output_tokens INTEGER, saved_tokens INTEGER);
+      INSERT INTO commands (command, input_tokens, output_tokens, saved_tokens) VALUES ('cargo test', 5000, 1000, 4000);
+    `);
+    db.close();
+
+    const fromDb = await getRtkCliStats({
+      platform: "linux",
+      env: { PATH: "", RTK_DB_PATH: dbPath },
+      existsSync: (p) => p === dbPath,
+      allowInTest: true,
+      bypassCache: true,
+    });
+    assert.strictEqual(fromDb.available, true);
+    assert.strictEqual(fromDb.source, "rtk-history-db");
+    assert.strictEqual(fromDb.savedTokens, 4000);
+    assert.strictEqual(fromDb.topCommands[0].command, "cargo test");
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("usage_history persists gateway saved_tokens & saved_chars and /api/rtk/* endpoints respond", async () => {
+  initDb(":memory:");
+  recordUsage({
+    provider: "openai",
+    model: "gpt-4o",
+    inputTokens: 100,
+    outputTokens: 50,
+    savedTokens: 42,
+    savedChars: 168,
+  });
+
+  const stats = getUsageStats({ days: 30 });
+  assert.strictEqual(stats.summary.total_saved_tokens, 42);
+  assert.strictEqual(stats.summary.total_saved_chars, 168);
+
+  const statusRes = await app.request("/api/rtk/status");
+  assert.strictEqual(statusRes.status, 200);
+  const statusJson = await statusRes.json();
+  assert.ok(Array.isArray(statusJson.harnesses));
+
+  const statsRes = await app.request("/api/rtk/stats");
+  assert.strictEqual(statsRes.status, 200);
+  const statsJson = await statsRes.json();
+  assert.strictEqual(statsJson.gateway.savedTokens, 42);
+  assert.strictEqual(statsJson.gateway.savedChars, 168);
+});

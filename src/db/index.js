@@ -158,6 +158,8 @@ CREATE TABLE IF NOT EXISTS usage_history (
   cache_read_tokens INTEGER DEFAULT 0,
   cache_write_tokens INTEGER DEFAULT 0,
   reasoning_tokens INTEGER DEFAULT 0,
+  saved_tokens INTEGER DEFAULT 0,
+  saved_chars INTEGER DEFAULT 0,
   duration_ms INTEGER DEFAULT 0,
   timestamp INTEGER NOT NULL
 );
@@ -340,7 +342,7 @@ function migrateSchema(db) {
   if (!usageColumns.some((col) => col.name === "fallback_from")) {
     db.exec("ALTER TABLE usage_history ADD COLUMN fallback_from TEXT");
   }
-  for (const col of ["cache_read_tokens", "cache_write_tokens", "reasoning_tokens"]) {
+  for (const col of ["cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "saved_tokens", "saved_chars"]) {
     if (!usageColumns.some((c) => c.name === col)) {
       db.exec(`ALTER TABLE usage_history ADD COLUMN ${col} INTEGER DEFAULT 0`);
     }

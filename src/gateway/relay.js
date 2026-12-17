@@ -83,7 +83,7 @@ function recordFailedOpencodeUsage(routed, { body, spec, c }) {
 }
 
 function buildGuardedStreamResponse(routed, { c, spec, body, session, apiKeyId, requestId }) {
-  const { provider, targetModel, targetFormat, upstreamRes, connection, startTime, comboName, fallbackFrom, toolNames } = routed;
+  const { provider, targetModel, targetFormat, upstreamRes, connection, startTime, comboName, fallbackFrom, toolNames, tokenSaverStats } = routed;
   let responseStream = upstreamRes.body;
   // Same format means the body passed through untouched, so the stream is
   // already the client's protocol and only needs the usage tap.
@@ -103,6 +103,8 @@ function buildGuardedStreamResponse(routed, { c, spec, body, session, apiKeyId, 
       model: targetModel,
       startTime,
       estimatedInputTokens: spec.estimateInputTokens(body),
+      savedTokens: tokenSaverStats?.savedTokens || 0,
+      savedChars: tokenSaverStats?.savedChars || 0,
       promptCacheKey:
         upstreamRes?.headers?.get?.("x-zenith-prompt-cache-key") ||
         upstreamRes?._promptCacheKey ||
@@ -436,7 +438,7 @@ export async function relayClientRequest(c, spec) {
       return withRequestId(routed.response, requestId);
     }
 
-    const { provider, targetModel, targetFormat, upstreamRes, connection, startTime, comboName, fallbackFrom, toolNames } = routed;
+    const { provider, targetModel, targetFormat, upstreamRes, connection, startTime, comboName, fallbackFrom, toolNames, tokenSaverStats } = routed;
     const apiKeyId = c.get("apiKeyId") || null;
 
     if (body.stream) {
@@ -455,6 +457,8 @@ export async function relayClientRequest(c, spec) {
         fallbackFrom,
         model: targetModel,
         ...usage,
+        savedTokens: tokenSaverStats?.savedTokens || 0,
+        savedChars: tokenSaverStats?.savedChars || 0,
         durationMs,
       });
     });

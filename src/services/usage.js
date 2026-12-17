@@ -57,6 +57,8 @@ export function recordUsage({
   cacheReadTokens = 0,
   cacheWriteTokens = 0,
   reasoningTokens = 0,
+  savedTokens = 0,
+  savedChars = 0,
   durationMs = 0,
   timestamp = Date.now(),
   estimated = false,
@@ -70,14 +72,16 @@ export function recordUsage({
     const cacheRead = Number(cacheReadTokens) || 0;
     const cacheWrite = Number(cacheWriteTokens) || 0;
     const reasoning = Number(reasoningTokens) || 0;
+    const savedTok = Number(savedTokens) || 0;
+    const savedChr = Number(savedChars) || 0;
     const dur = Number(durationMs) || 0;
     const connId = connectionId ? Number(connectionId) : null;
     const keyId = apiKeyId ? Number(apiKeyId) : null;
     const providerId = provider ? String(provider) : null;
 
     const stmt = db.prepare(`
-      INSERT INTO usage_history (connection_id, api_key_id, provider, model, combo_name, fallback_from, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, duration_ms, timestamp)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO usage_history (connection_id, api_key_id, provider, model, combo_name, fallback_from, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, saved_tokens, saved_chars, duration_ms, timestamp)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const info = stmt.run(
@@ -93,6 +97,8 @@ export function recordUsage({
       cacheRead,
       cacheWrite,
       reasoning,
+      savedTok,
+      savedChr,
       dur,
       timestamp
     );
@@ -209,6 +215,8 @@ export function createUsageTapStream({
   startTime = Date.now(),
   estimatedInputTokens = 0,
   promptCacheKey = null,
+  savedTokens = 0,
+  savedChars = 0,
 }) {
   // Last usage object seen in the client protocol. Claude splits usage over
   // message_start and message_delta, so its fields are merged.
@@ -330,6 +338,8 @@ export function createUsageTapStream({
           cacheReadTokens,
           cacheWriteTokens,
           reasoningTokens,
+          savedTokens,
+          savedChars,
           durationMs,
           estimated: isEstimated,
           promptCacheKey,
@@ -357,6 +367,8 @@ export function getUsageStats(options = {}) {
       COALESCE(SUM(cache_read_tokens), 0) AS total_cache_read_tokens,
       COALESCE(SUM(cache_write_tokens), 0) AS total_cache_write_tokens,
       COALESCE(SUM(reasoning_tokens), 0) AS total_reasoning_tokens,
+      COALESCE(SUM(saved_tokens), 0) AS total_saved_tokens,
+      COALESCE(SUM(saved_chars), 0) AS total_saved_chars,
       ROUND(COALESCE(AVG(duration_ms), 0)) AS avg_duration_ms
     FROM usage_history
     WHERE timestamp >= ?
@@ -369,6 +381,8 @@ export function getUsageStats(options = {}) {
     total_cache_read_tokens: 0,
     total_cache_write_tokens: 0,
     total_reasoning_tokens: 0,
+    total_saved_tokens: 0,
+    total_saved_chars: 0,
     avg_duration_ms: 0,
   };
 
@@ -439,6 +453,8 @@ export function getUsageStats(options = {}) {
       total_cache_read_tokens: Number(summary.total_cache_read_tokens),
       total_cache_write_tokens: Number(summary.total_cache_write_tokens),
       total_reasoning_tokens: Number(summary.total_reasoning_tokens),
+      total_saved_tokens: Number(summary.total_saved_tokens),
+      total_saved_chars: Number(summary.total_saved_chars),
       avg_duration_ms: Number(summary.avg_duration_ms),
     },
     by_model: byModel.map((row) => ({

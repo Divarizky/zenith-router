@@ -19,7 +19,15 @@ import { handleListModels, handleGetModelOptions } from "./gateway/models.js";
 import { handleChat } from "./gateway/chat.js";
 import { handleMessages } from "./gateway/messages.js";
 import { handleResponses } from "./gateway/responses.js";
-import { handleGetUsage, getLastProvider, getRecentUsage } from "./services/usage.js";
+import { handleGetUsage, getLastProvider, getRecentUsage, getUsageStats } from "./services/usage.js";
+import { getSetting, setSetting } from "./services/settings.js";
+import {
+  getRtkCliStatus,
+  ensureRtkCliInstalled,
+  previewRtkInit,
+  syncRtkHarnesses,
+  getRtkCliStats,
+} from "./services/rtkCli.js";
 import { getActiveProviders } from "./services/trafficGuard.js";
 import { syncWarpReadiness } from "./services/proxyPools.js";
 import { handleGetQuota, handleSyncQuotaForm } from "./services/quota.js";
@@ -400,6 +408,67 @@ app.get("/api/usage/recent", (c) => {
 app.get("/api/topology/active", (c) =>
   c.json({ active: [...getActiveProviders()], last: getLastProvider() })
 );
+
+function parseSyncedHarnesses() {
+  try {
+    const raw = getSetting("rtk_synced_harnesses");
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+app.get("/api/rtk/status", async (c) => {
+  const syncedIds = parseSyncedHarnesses();
+  const status = await getRtkCliStatus({ syncedIds });
+  return c.json({ ...status, syncedIds });
+});
+
+app.post("/api/rtk/install", async (c) => {
+  const state = await ensureRtkCliInstalled();
+  const syncedIds = parseSyncedHarnesses();
+  const status = await getRtkCliStatus({ syncedIds });
+  return c.json({ ok: state.status !== "error", installState: state, status });
+});
+
+app.post("/api/rtk/preview", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const agents = Array.isArray(body?.agents) ? body.agents.map(String) : [];
+  const syncedIds = parseSyncedHarnesses();
+  const preview = await previewRtkInit({ agents, syncedIds });
+  return c.json(preview);
+});
+
+app.post("/api/rtk/sync", async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const agents = Array.isArray(body?.agents) ? body.agents.map(String) : [];
+  const syncedIds = parseSyncedHarnesses();
+  const result = await syncRtkHarnesses({ agents, syncedIds });
+  if (result.synced.length > 0) {
+    const merged = [...new Set([...syncedIds, ...result.synced])];
+    setSetting("rtk_synced_harnesses", JSON.stringify(merged));
+  }
+  const updatedStatus = await getRtkCliStatus({ syncedIds: parseSyncedHarnesses() });
+  return c.json({ ...result, status: updatedStatus });
+});
+
+app.get("/api/rtk/stats", async (c) => {
+  const [cli, usage] = await Promise.all([
+    getRtkCliStats(),
+    Promise.resolve(getUsageStats({ days: 30 })),
+  ]);
+  const gatewaySavedTokens = Number(usage.summary?.total_saved_tokens || 0);
+  const gatewaySavedChars = Number(usage.summary?.total_saved_chars || 0);
+  return c.json({
+    cli,
+    gateway: {
+      savedTokens: gatewaySavedTokens,
+      savedChars: gatewaySavedChars,
+    },
+    combinedSavedTokens: (cli.savedTokens || 0) + gatewaySavedTokens,
+  });
+});
 app.post("/dashboard/quota/sync", handleSyncQuotaForm);
 // Manual counterpart of the auto-sync job: refresh every linked provider at once.
 export function createSyncAllQuotasHandler(sync = syncAllQuotas) {

@@ -104,8 +104,27 @@ export function renderUsagePage(port = 20120, query = {}, lang = DEFAULT_LANGUAG
             <div class="telemetry-cell-value">${Number(stats.summary.total_cache_read_tokens || 0).toLocaleString()}</div>
             <div class="telemetry-cell-sub">${cacheHitLabel(stats.summary)}</div>
           </div>
+          <div class="telemetry-cell is-highlight" id="rtk-telemetry-cell">
+            <div class="telemetry-cell-label">
+              <span>RTK TOKEN SAVED</span>
+              <span class="hit-tag" id="rtk-pct-badge">GATEWAY</span>
+            </div>
+            <div class="telemetry-cell-value" id="rtk-combined-saved">${Number(stats.summary.total_saved_tokens || 0).toLocaleString()}</div>
+            <div class="telemetry-cell-sub" id="rtk-saved-sub">Gateway: ${Number(stats.summary.total_saved_tokens || 0).toLocaleString()} tok &middot; CLI: loading...</div>
+          </div>
         </div>
       </div>
+    </div>
+
+    <div class="card" id="rtk-cli-usage-card" style="margin-top:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div>
+          <h3 style="margin:0;">RTK Token Killer Monitoring</h3>
+          <p class="hint" id="rtk-usage-summary" style="margin:4px 0 0;">Memuat metrik rtk-ai/rtk...</p>
+        </div>
+        <a href="/dashboard/settings#tokensaver" class="btn btn-sm">Kelola Harness &amp; CLI</a>
+      </div>
+      <div id="rtk-top-commands" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;"></div>
     </div>
 
     <!-- Section 2: Quota Channel Modules [ACCOUNT #xx · PROVIDER] -->
@@ -304,6 +323,43 @@ export function renderUsagePage(port = 20120, query = {}, lang = DEFAULT_LANGUAG
           document.removeEventListener("visibilitychange", onRecentVisible);
         });
       }
+    })();
+    (function () {
+      var combinedEl = document.getElementById("rtk-combined-saved");
+      var subEl = document.getElementById("rtk-saved-sub");
+      var badgeEl = document.getElementById("rtk-pct-badge");
+      var summaryEl = document.getElementById("rtk-usage-summary");
+      var cmdsEl = document.getElementById("rtk-top-commands");
+      var topoRtkEl = document.getElementById("topo-rtk-compression");
+      if (!combinedEl) return;
+      fetch("/api/rtk/stats", { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (data) {
+          if (!data) return;
+          var cli = data.cli || {};
+          var gw = data.gateway || {};
+          var combined = Number(data.combinedSavedTokens || 0);
+          combinedEl.textContent = combined.toLocaleString();
+          subEl.textContent = "Gateway: " + Number(gw.savedTokens || 0).toLocaleString() + " tok \u00b7 CLI: " + Number(cli.savedTokens || 0).toLocaleString() + " tok";
+          if (cli.available && Number(cli.savingsPct) > 0) {
+            badgeEl.textContent = "-" + Number(cli.savingsPct).toFixed(1) + "% CLI";
+            if (topoRtkEl) topoRtkEl.textContent = "RTK -" + Number(cli.savingsPct).toFixed(1) + "%";
+          } else if (Number(gw.savedTokens || 0) > 0) {
+            badgeEl.textContent = "GATEWAY";
+            if (topoRtkEl) topoRtkEl.textContent = "RTK " + Number(gw.savedTokens).toLocaleString() + " TOK";
+          }
+          if (summaryEl) {
+            summaryEl.textContent = cli.available
+              ? "CLI rtk-ai/rtk: " + Number(cli.totalCommands || 0).toLocaleString() + " commands dipadatkan (" + Number(cli.savingsPct || 0).toFixed(1) + "% hemat, " + Number(cli.savedTokens || 0).toLocaleString() + " token). Gateway: " + Number(gw.savedTokens || 0).toLocaleString() + " token."
+              : "CLI rtk-ai/rtk belum ada riwayat eksekusi lokal. Gateway Token Saver: " + Number(gw.savedTokens || 0).toLocaleString() + " token dihemat.";
+          }
+          if (cmdsEl && Array.isArray(cli.topCommands) && cli.topCommands.length > 0) {
+            cmdsEl.innerHTML = cli.topCommands.slice(0, 6).map(function (c) {
+              return '<span class="cargo-tag">' + String(c.command).replace(/</g, "&lt;") + " (" + Number(c.count) + "x, -" + Number(c.savedTokens).toLocaleString() + " tok)</span>";
+            }).join("");
+          }
+        })
+        .catch(function () {});
     })();
     </script>`,
   });

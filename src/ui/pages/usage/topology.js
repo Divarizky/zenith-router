@@ -107,7 +107,7 @@ export function renderTopologyPane(topology) {
               </div>
               <div class="hub-meta-item">
                 <span class="hub-meta-label">TOKEN COMPRESSION</span>
-                <span class="hub-meta-val is-neon">RTK -68.4%</span>
+                <span class="hub-meta-val is-neon" id="topo-rtk-compression">RTK ACTIVE</span>
               </div>
               <div class="hub-meta-item">
                 <span class="hub-meta-label">ROUTER STATUS</span>

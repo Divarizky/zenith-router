@@ -1,0 +1,852 @@
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+import { promisify } from "node:util";
+import { DatabaseSync } from "node:sqlite";
+
+const execFileAsync = promisify(execFile);
+
+function isTestRun() {
+  return process.env.NODE_ENV === "test" || Boolean(process.env.NODE_TEST_CONTEXT);
+}
+
+/**
+ * Cross-platform catalog of AI coding harnesses supported by `rtk init`.
+ * Each entry defines config directories and CLI binary names used to detect
+ * whether the harness is present on Windows, macOS, or Linux.
+ */
+export const HARNESS_CATALOG = [
+  {
+    id: "claude",
+    name: "Claude Code",
+    integration: "Hook",
+    initFlags: ["-g", "--agent", "claude"],
+    binaries: ["claude"],
+    configPaths: ({ home, appData, localAppData }) => [
+      join(home, ".claude"),
+      join(appData, "Claude"),
+      join(localAppData, "Claude"),
+    ],
+  },
+  {
+    id: "codex",
+    name: "Codex CLI",
+    integration: "Hook",
+    initFlags: ["-g", "--codex"],
+    binaries: ["codex"],
+    configPaths: ({ home }) => [join(home, ".codex")],
+  },
+  {
+    id: "gemini",
+    name: "Gemini CLI",
+    integration: "Hook",
+    initFlags: ["-g", "--gemini"],
+    binaries: ["gemini"],
+    configPaths: ({ home }) => [join(home, ".gemini", "settings.json"), join(home, ".gemini", "GEMINI.md")],
+  },
+  {
+    id: "antigravity",
+    name: "Google Antigravity",
+    integration: "Rules",
+    initFlags: ["-g", "--agent", "antigravity"],
+    binaries: ["agy", "antigravity"],
+    configPaths: ({ home, appData }) => [
+      join(home, ".gemini", "antigravity"),
+      join(home, ".gemini", "antigravity-cli"),
+      join(appData, "Antigravity"),
+    ],
+  },
+  {
+    id: "cursor",
+    name: "Cursor",
+    integration: "Hook",
+    initFlags: ["-g", "--agent", "cursor"],
+    binaries: ["cursor"],
+    configPaths: ({ home, appData }) => [
+      join(home, ".cursor"),
+      join(appData, "Cursor"),
+      join(home, "Library", "Application Support", "Cursor"),
+    ],
+  },
+  {
+    id: "copilot",
+    name: "GitHub Copilot",
+    integration: "Hook",
+    initFlags: ["-g", "--copilot"],
+    binaries: ["github-copilot-cli", "copilot"],
+    configPaths: ({ home, localAppData }) => [
+      join(home, ".copilot"),
+      join(home, ".config", "github-copilot"),
+      join(localAppData, "github-copilot"),
+    ],
+  },
+  {
+    id: "opencode",
+    name: "OpenCode",
+    integration: "Plugin",
+    initFlags: ["-g", "--opencode"],
+    binaries: ["opencode"],
+    configPaths: ({ home, appData }) => [
+      join(home, ".config", "opencode"),
+      join(home, ".opencode"),
+      join(appData, "opencode"),
+    ],
+  },
+  {
+    id: "pi",
+    name: "Pi / Oh My Pi",
+    integration: "Plugin",
+    initFlags: ["-g", "--agent", "pi"],
+    binaries: ["pi", "omp"],
+    configPaths: ({ home }) => [join(home, ".pi"), join(home, ".omp")],
+  },
+  {
+    id: "windsurf",
+    name: "Windsurf",
+    integration: "Rules",
+    initFlags: ["-g", "--agent", "windsurf"],
+    binaries: ["windsurf"],
+    configPaths: ({ home, appData }) => [
+      join(home, ".codeium", "windsurf"),
+      join(appData, "Windsurf"),
+      join(home, "Library", "Application Support", "Windsurf"),
+    ],
+  },
+  {
+    id: "cline",
+    name: "Cline / Roo Code",
+    integration: "Rules",
+    initFlags: ["-g", "--agent", "cline"],
+    binaries: ["cline"],
+    configPaths: ({ home }) => [join(home, ".cline"), join(home, ".roo-code")],
+  },
+  {
+    id: "kilocode",
+    name: "Kilo Code",
+    integration: "Rules",
+    initFlags: ["-g", "--agent", "kilocode"],
+    binaries: ["kilocode"],
+    configPaths: ({ home }) => [join(home, ".kilocode")],
+  },
+  {
+    id: "trae",
+    name: "Trae",
+    integration: "Hook",
+    initFlags: ["-g", "--agent", "trae"],
+    binaries: ["trae"],
+    configPaths: ({ home, appData }) => [
+      join(home, ".trae"),
+      join(appData, "Trae"),
+      join(home, "Library", "Application Support", "Trae"),
+    ],
+  },
+  {
+    id: "hermes",
+    name: "Hermes",
+    integration: "Plugin",
+    initFlags: ["-g", "--agent", "hermes"],
+    binaries: ["hermes"],
+    configPaths: ({ home }) => [join(home, ".hermes")],
+  },
+  {
+    id: "kimi",
+    name: "Kimi AI",
+    integration: "Rules",
+    initFlags: ["-g", "--agent", "kimi"],
+    binaries: ["kimi"],
+    configPaths: ({ home }) => [join(home, ".kimi")],
+  },
+  {
+    id: "vibe",
+    name: "Mistral Vibe",
+    integration: "Hook",
+    initFlags: ["-g", "--agent", "vibe"],
+    binaries: ["vibe"],
+    configPaths: ({ home }) => [join(home, ".vibe")],
+  },
+  {
+    id: "droid",
+    name: "Factory Droid",
+    integration: "Hook",
+    initFlags: ["-g", "--agent", "droid"],
+    binaries: ["droid"],
+    configPaths: ({ home }) => [join(home, ".factory")],
+  },
+];
+
+let installPromise = null;
+let installState = {
+  status: "idle", // idle | installing | installed | error
+  method: null,
+  message: "",
+  error: null,
+  startedAt: null,
+  finishedAt: null,
+};
+
+let statsCache = {
+  fetchedAt: 0,
+  data: null,
+};
+
+function getEnvPaths(env = process.env, home = homedir()) {
+  return {
+    home,
+    appData: env.APPDATA || join(home, "AppData", "Roaming"),
+    localAppData: env.LOCALAPPDATA || join(home, "AppData", "Local"),
+    xdgDataHome: env.XDG_DATA_HOME || join(home, ".local", "share"),
+  };
+}
+
+/**
+ * Search PATH and well-known per-OS install directories for a binary.
+ */
+export function findBinary(names, options = {}) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const home = options.home || homedir();
+  const exists = options.existsSync || existsSync;
+  const pathDirs = (env.PATH || "").split(delimiter).filter(Boolean);
+  const { localAppData } = getEnvPaths(env, home);
+
+  const extraDirs =
+    platform === "win32"
+      ? [
+          join(localAppData, "rtk", "bin"),
+          join(localAppData, "Programs", "rtk"),
+          join(home, ".cargo", "bin"),
+          join(home, "scoop", "shims"),
+          join(home, ".local", "bin"),
+        ]
+      : [
+          "/opt/homebrew/bin",
+          "/usr/local/bin",
+          "/home/linuxbrew/.linuxbrew/bin",
+          join(home, ".cargo", "bin"),
+          join(home, ".local", "bin"),
+        ];
+
+  const allDirs = [...new Set([...pathDirs, ...extraDirs])];
+  const candidateList = Array.isArray(names) ? names : [names];
+
+  for (const dir of allDirs) {
+    for (const name of candidateList) {
+      const variants =
+        platform === "win32" && !name.toLowerCase().endsWith(".exe")
+          ? [`${name}.exe`, `${name}.cmd`, name]
+          : [name];
+      for (const variant of variants) {
+        const fullPath = join(dir, variant);
+        if (exists(fullPath)) return fullPath;
+      }
+    }
+  }
+  return null;
+}
+
+export function findRtkBinary(options = {}) {
+  return findBinary("rtk", options);
+}
+
+/**
+ * Resolve the cross-platform path to rtk-ai/rtk's history.db.
+ */
+export function getRtkDbPath(options = {}) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const home = options.home || homedir();
+  const exists = options.existsSync || existsSync;
+
+  if (env.RTK_DB_PATH) return env.RTK_DB_PATH;
+
+  const { appData, localAppData, xdgDataHome } = getEnvPaths(env, home);
+  const candidates =
+    platform === "darwin"
+      ? [
+          join(home, "Library", "Application Support", "rtk", "history.db"),
+          join(xdgDataHome, "rtk", "history.db"),
+        ]
+      : platform === "win32"
+        ? [
+            join(localAppData, "rtk", "history.db"),
+            join(appData, "rtk", "history.db"),
+            join(home, ".local", "share", "rtk", "history.db"),
+          ]
+        : [join(xdgDataHome, "rtk", "history.db")];
+
+  for (const candidate of candidates) {
+    if (exists(candidate)) return candidate;
+  }
+  return candidates[0];
+}
+
+/**
+ * Detect which supported AI coding harnesses are installed on this device.
+ */
+export function detectInstalledHarnesses(options = {}) {
+  const platform = options.platform || process.platform;
+  const env = options.env || process.env;
+  const home = options.home || homedir();
+  const exists = options.existsSync || existsSync;
+  const syncedIds = new Set(Array.isArray(options.syncedIds) ? options.syncedIds : []);
+  const envPaths = getEnvPaths(env, home);
+
+  return HARNESS_CATALOG.map((harness) => {
+    const matchedBinary = findBinary(harness.binaries, { platform, env, home, existsSync: exists });
+    const paths = harness.configPaths(envPaths);
+    const matchedPath = paths.find((p) => exists(p)) || null;
+    const detected = Boolean(matchedBinary || matchedPath);
+    const reason = matchedBinary
+      ? `binary: ${matchedBinary}`
+      : matchedPath
+        ? `config: ${matchedPath}`
+        : null;
+
+    return {
+      id: harness.id,
+      name: harness.name,
+      integration: harness.integration,
+      initFlags: harness.initFlags,
+      initCommand: `rtk init ${harness.initFlags.join(" ")}`,
+      detected,
+      synced: syncedIds.has(harness.id),
+      isNew: detected && !syncedIds.has(harness.id),
+      reason,
+    };
+  });
+}
+
+async function runExec(cmd, args, options = {}) {
+  const timeout = options.timeoutMs || 15000;
+  return execFileAsync(cmd, args, {
+    timeout,
+    maxBuffer: 2 * 1024 * 1024,
+    windowsHide: true,
+    env: options.env || process.env,
+  });
+}
+
+function runShellCommand(command, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      shell: Boolean(options.shell),
+      env: options.env || process.env,
+    });
+
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk) => {
+      stdout = (stdout + chunk.toString()).slice(-4000);
+    });
+    child.stderr?.on("data", (chunk) => {
+      stderr = (stderr + chunk.toString()).slice(-4000);
+    });
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      reject(new Error(`Command timed out after ${options.timeoutMs || 180000}ms`));
+    }, options.timeoutMs || 180000);
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        const msg = (stderr || stdout || `Exit code ${code}`).trim();
+        reject(new Error(msg));
+      }
+    });
+  });
+}
+
+async function installWindowsPrebuilt(options = {}) {
+  const env = options.env || process.env;
+  const home = options.home || homedir();
+  const { localAppData } = getEnvPaths(env, home);
+  const installDir = join(localAppData, "rtk", "bin");
+  const tmpZip = join(localAppData, "rtk", "rtk-windows.zip");
+
+  mkdirSync(installDir, { recursive: true });
+  const releaseRes = await fetch("https://api.github.com/repos/rtk-ai/rtk/releases/latest", {
+    headers: { "User-Agent": "zenith-router" },
+  });
+  if (!releaseRes.ok) {
+    throw new Error(`GitHub release lookup failed (${releaseRes.status})`);
+  }
+  const release = await releaseRes.json();
+  const asset = (release.assets || []).find(
+    (a) => /windows|pc-windows-msvc/i.test(a.name) && /\.zip$/i.test(a.name)
+  );
+  if (!asset?.browser_download_url) {
+    throw new Error("No Windows prebuilt zip found in latest release");
+  }
+
+  const binRes = await fetch(asset.browser_download_url, {
+    headers: { "User-Agent": "zenith-router" },
+  });
+  if (!binRes.ok) {
+    throw new Error(`Failed to download ${asset.name} (${binRes.status})`);
+  }
+  const buf = Buffer.from(await binRes.arrayBuffer());
+  const { writeFileSync } = await import("node:fs");
+  writeFileSync(tmpZip, buf);
+
+  try {
+    await runShellCommand("powershell", [
+      "-NoProfile",
+      "-Command",
+      `Expand-Archive -LiteralPath '${tmpZip.replace(/'/g, "''")}' -DestinationPath '${installDir.replace(/'/g, "''")}' -Force`,
+    ]);
+  } finally {
+    try {
+      rmSync(tmpZip, { force: true });
+    } catch {}
+  }
+
+  const installedBin = join(installDir, "rtk.exe");
+  if (!existsSync(installedBin)) {
+    throw new Error("rtk.exe missing after archive extraction");
+  }
+  return installedBin;
+}
+
+export function getInstallState() {
+  return { ...installState };
+}
+
+export function resetInstallStateForTest() {
+  installPromise = null;
+  statsCache = { fetchedAt: 0, data: null };
+  installState = {
+    status: "idle",
+    method: null,
+    message: "",
+    error: null,
+    startedAt: null,
+    finishedAt: null,
+  };
+}
+
+/**
+ * Install rtk-ai/rtk asynchronously in the background across Windows, macOS, and Linux.
+ */
+export function ensureRtkCliInstalled(options = {}) {
+  const existing = findRtkBinary(options);
+  if (existing) {
+    installState = {
+      status: "installed",
+      method: "existing",
+      message: `Found at ${existing}`,
+      error: null,
+      startedAt: installState.startedAt || Date.now(),
+      finishedAt: Date.now(),
+    };
+    return Promise.resolve(getInstallState());
+  }
+
+  if (installPromise) return installPromise;
+  if (isTestRun() && !options.allowInTest) {
+    installState = {
+      status: "idle",
+      method: "test-skip",
+      message: "Skipped real install during test run",
+      error: null,
+      startedAt: Date.now(),
+      finishedAt: Date.now(),
+    };
+    return Promise.resolve(getInstallState());
+  }
+
+  const platform = options.platform || process.platform;
+  const runCmd = options.runCommand || runShellCommand;
+
+  installState = {
+    status: "installing",
+    method: null,
+    message: "Starting rtk-ai/rtk installation...",
+    error: null,
+    startedAt: Date.now(),
+    finishedAt: null,
+  };
+
+  installPromise = (async () => {
+    try {
+      if (platform === "win32") {
+        const cargoBin = findBinary("cargo", options);
+        try {
+          installState.method = "github-release";
+          installState.message = "Downloading Windows release from GitHub...";
+          await (options.installWindowsPrebuilt || installWindowsPrebuilt)(options);
+        } catch (winErr) {
+          if (!cargoBin) throw winErr;
+          installState.method = "cargo";
+          installState.message = "Installing via cargo install --git...";
+          await runCmd(cargoBin, ["install", "--git", "https://github.com/rtk-ai/rtk", "--branch", "master", "rtk"], options);
+        }
+      } else {
+        const brewBin = findBinary("brew", options);
+        const curlBin = findBinary("curl", options);
+        const shBin = findBinary("sh", options);
+        const cargoBin = findBinary("cargo", options);
+
+        if (brewBin) {
+          installState.method = "brew";
+          installState.message = "Installing via Homebrew (rtk-ai/tap/rtk)...";
+          await runCmd(brewBin, ["install", "rtk-ai/tap/rtk"], options);
+        } else if (curlBin && shBin) {
+          installState.method = "install.sh";
+          installState.message = "Installing via official install.sh...";
+          await runCmd(shBin, ["-c", "curl -fsSL https://raw.githubusercontent.com/rtk-ai/rtk/master/install.sh | sh"], options);
+        } else if (cargoBin) {
+          installState.method = "cargo";
+          installState.message = "Installing via cargo install --git...";
+          await runCmd(cargoBin, ["install", "--git", "https://github.com/rtk-ai/rtk", "--branch", "master", "rtk"], options);
+        } else {
+          throw new Error("No supported installer found (need brew, curl+sh, or cargo).");
+        }
+      }
+
+      const installedPath = findRtkBinary(options);
+      installState = {
+        status: "installed",
+        method: installState.method,
+        message: installedPath ? `Installed at ${installedPath}` : "Installed rtk-ai/rtk",
+        error: null,
+        startedAt: installState.startedAt,
+        finishedAt: Date.now(),
+      };
+    } catch (err) {
+      installState = {
+        status: "error",
+        method: installState.method,
+        message: "Installation failed",
+        error: err.message || String(err),
+        startedAt: installState.startedAt,
+        finishedAt: Date.now(),
+      };
+    } finally {
+      installPromise = null;
+    }
+    return getInstallState();
+  })();
+
+  return installPromise;
+}
+
+/**
+ * Inspect current RTK CLI binary status, version, and detected harnesses.
+ */
+export async function getRtkCliStatus(options = {}) {
+  const binaryPath = findRtkBinary(options);
+  const dbPath = getRtkDbPath(options);
+  const exists = options.existsSync || existsSync;
+  let version = null;
+
+  if (binaryPath && (!isTestRun() || options.allowInTest)) {
+    try {
+      const execFn = options.execFile || runExec;
+      const { stdout } = await execFn(binaryPath, ["--version"], { timeoutMs: 3000 });
+      version = String(stdout || "").trim() || null;
+    } catch {}
+  }
+
+  const harnesses = detectInstalledHarnesses(options);
+  return {
+    platform: options.platform || process.platform,
+    installed: Boolean(binaryPath),
+    binaryPath,
+    version,
+    dbPath,
+    dbExists: exists(dbPath),
+    installState: getInstallState(),
+    harnesses,
+    newHarnessCount: harnesses.filter((h) => h.isNew).length,
+  };
+}
+
+/**
+ * Preview `rtk init` changes for selected (or all detected) harnesses using `--dry-run`.
+ */
+export async function previewRtkInit(options = {}) {
+  const binaryPath = findRtkBinary(options);
+  const detected = detectInstalledHarnesses(options);
+  const requestedIds = Array.isArray(options.agents) && options.agents.length > 0
+    ? new Set(options.agents)
+    : null;
+
+  const targets = detected.filter((h) => (requestedIds ? requestedIds.has(h.id) : h.detected));
+  const execFn = options.execFile || runExec;
+  const previews = [];
+
+  for (const harness of targets) {
+    if (!binaryPath || (isTestRun() && !options.allowInTest)) {
+      previews.push({
+        id: harness.id,
+        name: harness.name,
+        integration: harness.integration,
+        command: harness.initCommand,
+        dryRun: false,
+        ok: true,
+        output: binaryPath
+          ? `Dry-run command: ${harness.initCommand} --dry-run`
+          : `RTK binary not installed yet. Will run: ${harness.initCommand}`,
+      });
+      continue;
+    }
+
+    const args = ["init", ...harness.initFlags, "--dry-run"];
+    try {
+      const { stdout, stderr } = await execFn(binaryPath, args, { timeoutMs: 8000 });
+      previews.push({
+        id: harness.id,
+        name: harness.name,
+        integration: harness.integration,
+        command: `rtk ${args.join(" ")}`,
+        dryRun: true,
+        ok: true,
+        output: (stdout || stderr || "No changes reported.").trim(),
+      });
+    } catch (err) {
+      previews.push({
+        id: harness.id,
+        name: harness.name,
+        integration: harness.integration,
+        command: `rtk ${args.join(" ")}`,
+        dryRun: true,
+        ok: false,
+        output: err.message || String(err),
+      });
+    }
+  }
+
+  return {
+    installed: Boolean(binaryPath),
+    binaryPath,
+    targets: targets.map((t) => t.id),
+    previews,
+  };
+}
+
+/**
+ * Execute `rtk init` for selected (or all detected) harnesses.
+ */
+export async function syncRtkHarnesses(options = {}) {
+  const binaryPath = findRtkBinary(options);
+  if (!binaryPath) {
+    return {
+      ok: false,
+      error: "RTK CLI binary is not installed yet.",
+      synced: [],
+      failed: [],
+      results: [],
+    };
+  }
+
+  const detected = detectInstalledHarnesses(options);
+  const requestedIds = Array.isArray(options.agents) && options.agents.length > 0
+    ? new Set(options.agents)
+    : null;
+  const targets = detected.filter((h) => (requestedIds ? requestedIds.has(h.id) : h.detected));
+
+  const execFn = options.execFile || runExec;
+  const results = [];
+  const synced = [];
+  const failed = [];
+
+  for (const harness of targets) {
+    const args = ["init", ...harness.initFlags];
+    try {
+      const { stdout, stderr } = await execFn(binaryPath, args, { timeoutMs: 15000 });
+      synced.push(harness.id);
+      results.push({
+        id: harness.id,
+        name: harness.name,
+        command: `rtk ${args.join(" ")}`,
+        ok: true,
+        output: (stdout || stderr || "Synced.").trim(),
+      });
+    } catch (err) {
+      failed.push(harness.id);
+      results.push({
+        id: harness.id,
+        name: harness.name,
+        command: `rtk ${args.join(" ")}`,
+        ok: false,
+        output: err.message || String(err),
+      });
+    }
+  }
+
+  return {
+    ok: failed.length === 0,
+    synced,
+    failed,
+    results,
+  };
+}
+
+function emptyCliStats(extra = {}) {
+  return {
+    available: false,
+    source: null,
+    totalCommands: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    savedTokens: 0,
+    savingsPct: 0,
+    daily: [],
+    topCommands: [],
+    ...extra,
+  };
+}
+
+function normalizeGainJson(raw) {
+  if (!raw || typeof raw !== "object") return emptyCliStats();
+  const summary = raw.summary || raw.total || raw;
+  const totalCommands = Number(summary.total_commands ?? summary.commands ?? raw.total_commands ?? 0) || 0;
+  const inputTokens = Number(summary.input_tokens ?? summary.original_tokens ?? raw.input_tokens ?? 0) || 0;
+  const outputTokens = Number(summary.output_tokens ?? summary.filtered_tokens ?? raw.output_tokens ?? 0) || 0;
+  const savedTokens =
+    Number(summary.saved_tokens ?? summary.tokens_saved ?? raw.saved_tokens) ||
+    Math.max(0, inputTokens - outputTokens);
+  const savingsPct =
+    Number(summary.savings_pct ?? summary.savings_percent ?? summary.reduction_pct) ||
+    (inputTokens > 0 ? (savedTokens / inputTokens) * 100 : 0);
+
+  const daily = Array.isArray(raw.daily)
+    ? raw.daily.map((d) => ({
+        date: d.date || d.day || "",
+        commands: Number(d.commands ?? d.count ?? 0) || 0,
+        savedTokens: Number(d.saved_tokens ?? d.tokens_saved ?? 0) || 0,
+      }))
+    : [];
+
+  const rawTop = raw.by_command || raw.commands || raw.top_commands || [];
+  const topCommands = Array.isArray(rawTop)
+    ? rawTop.slice(0, 10).map((c) => ({
+        command: c.command || c.name || "unknown",
+        count: Number(c.count ?? c.commands ?? 0) || 0,
+        savedTokens: Number(c.saved_tokens ?? c.tokens_saved ?? 0) || 0,
+      }))
+    : [];
+
+  return {
+    available: true,
+    source: "rtk-gain-json",
+    totalCommands,
+    inputTokens,
+    outputTokens,
+    savedTokens,
+    savingsPct: Number(savingsPct.toFixed(1)),
+    daily,
+    topCommands,
+  };
+}
+
+function readStatsFromSqlite(dbPath) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
+    const targetTable = tables.find((t) => /command|history|exec|gain/i.test(t));
+    if (!targetTable) return emptyCliStats({ source: "sqlite-empty" });
+
+    const cols = db.prepare(`PRAGMA table_info(${targetTable})`).all().map((c) => c.name);
+    const pick = (...candidates) => candidates.find((c) => cols.includes(c)) || null;
+    const savedCol = pick("saved_tokens", "tokens_saved");
+    const inCol = pick("input_tokens", "original_tokens", "raw_tokens");
+    const outCol = pick("output_tokens", "filtered_tokens", "compressed_tokens");
+    const cmdCol = pick("command", "cmd", "name");
+
+    if (!savedCol && !(inCol && outCol)) return emptyCliStats({ source: "sqlite-unknown-schema" });
+
+    const savedExpr = savedCol ? `COALESCE(SUM(${savedCol}), 0)` : `COALESCE(SUM(${inCol} - ${outCol}), 0)`;
+    const inExpr = inCol ? `COALESCE(SUM(${inCol}), 0)` : "0";
+    const outExpr = outCol ? `COALESCE(SUM(${outCol}), 0)` : "0";
+
+    const row = db
+      .prepare(`SELECT COUNT(*) AS cnt, ${inExpr} AS in_tok, ${outExpr} AS out_tok, ${savedExpr} AS saved_tok FROM ${targetTable}`)
+      .get();
+
+    const totalCommands = Number(row?.cnt || 0);
+    const inputTokens = Number(row?.in_tok || 0);
+    const outputTokens = Number(row?.out_tok || 0);
+    const savedTokens = Number(row?.saved_tok || 0);
+    const savingsPct = inputTokens > 0 ? Number(((savedTokens / inputTokens) * 100).toFixed(1)) : 0;
+
+    let topCommands = [];
+    if (cmdCol) {
+      topCommands = db
+        .prepare(
+          `SELECT ${cmdCol} AS command, COUNT(*) AS count, ${savedExpr} AS saved_tokens FROM ${targetTable} GROUP BY ${cmdCol} ORDER BY saved_tokens DESC LIMIT 10`
+        )
+        .all()
+        .map((r) => ({
+          command: String(r.command || "unknown"),
+          count: Number(r.count || 0),
+          savedTokens: Number(r.saved_tokens || 0),
+        }));
+    }
+
+    return {
+      available: true,
+      source: "rtk-history-db",
+      totalCommands,
+      inputTokens,
+      outputTokens,
+      savedTokens,
+      savingsPct,
+      daily: [],
+      topCommands,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Fetch token savings stats from rtk-ai/rtk (cached for 15s).
+ * Prefers `rtk gain --all --format json` and falls back to reading `history.db`.
+ */
+export async function getRtkCliStats(options = {}) {
+  const now = Date.now();
+  const cacheTtlMs = options.cacheTtlMs ?? 15000;
+  if (!options.bypassCache && statsCache.data && now - statsCache.fetchedAt < cacheTtlMs) {
+    return statsCache.data;
+  }
+
+  const binaryPath = findRtkBinary(options);
+  const execFn = options.execFile || runExec;
+
+  if (binaryPath && (!isTestRun() || options.allowInTest)) {
+    try {
+      const { stdout } = await execFn(binaryPath, ["gain", "--all", "--format", "json"], { timeoutMs: 5000 });
+      const parsed = JSON.parse(stdout);
+      const normalized = normalizeGainJson(parsed);
+      statsCache = { fetchedAt: now, data: normalized };
+      return normalized;
+    } catch {}
+  }
+
+  const dbPath = getRtkDbPath(options);
+  const exists = options.existsSync || existsSync;
+  if (exists(dbPath)) {
+    try {
+      const fromDb = readStatsFromSqlite(dbPath);
+      statsCache = { fetchedAt: now, data: fromDb };
+      return fromDb;
+    } catch {}
+  }
+
+  const empty = emptyCliStats();
+  statsCache = { fetchedAt: now, data: empty };
+  return empty;
+}

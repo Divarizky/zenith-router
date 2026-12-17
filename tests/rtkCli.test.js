@@ -181,9 +181,37 @@ test("ensureRtkCliInstalled supports brew on Unix and prebuilt fallback on Windo
   assert.strictEqual(winState.method, "github-release");
 });
 
-test("getRtkCliStats parses rtk gain JSON and falls back to SQLite history.db", async () => {
+test("getRtkCliStats parses RTK 1.4 summaries, including an empty history", async () => {
+  for (const [summary, expected] of [
+    [
+      { total_commands: 30, total_input: 9864, total_output: 3166, total_saved: 6698, avg_savings_pct: 67.903 },
+      [30, 9864, 3166, 6698, 67.9],
+    ],
+    [
+      { total_commands: 0, total_input: 0, total_output: 0, total_saved: 0, avg_savings_pct: 0 },
+      [0, 0, 0, 0, 0],
+    ],
+  ]) {
+    const stats = await getRtkCliStats({
+      platform: "linux",
+      acpRoot: join(tmpdir(), "nonexistent-acp-dir"),
+      env: { PATH: "/usr/local/bin" },
+      existsSync: (p) => p === "/usr/local/bin/rtk",
+      allowInTest: true,
+      bypassCache: true,
+      execFile: async () => ({ stdout: JSON.stringify({ summary }) }),
+    });
+    assert.strictEqual(stats.source, "rtk-gain-json");
+    assert.deepStrictEqual(
+      [stats.totalCommands, stats.inputTokens, stats.outputTokens, stats.savedTokens, stats.savingsPct],
+      expected,
+    );
+  }
+});
+
+test("getRtkCliStats parses legacy rtk gain JSON and falls back to SQLite history.db", async () => {
   resetInstallStateForTest();
-    const fromJson = await getRtkCliStats({
+  const fromJson = await getRtkCliStats({
     platform: "linux",
     acpRoot: join(tmpdir(), "nonexistent-acp-dir"),
     env: { PATH: "/usr/local/bin" },
@@ -223,21 +251,30 @@ test("getRtkCliStats parses rtk gain JSON and falls back to SQLite history.db", 
     `);
     acpDb.close();
 
-    const fromDb = await getRtkCliStats({
-      platform: "linux",
-      home: tmpDir,
-      acpRoot: join(tmpDir, "acp"),
-      env: { PATH: "", RTK_DB_PATH: dbPath },
-      existsSync: (p) => p === dbPath || p === acpDbPath || p === join(tmpDir, "acp"),
-      allowInTest: true,
-      bypassCache: true,
-    });
-    assert.strictEqual(fromDb.available, true);
-    assert.ok(fromDb.source.includes("rtk-history-db"));
-    assert.strictEqual(fromDb.totalCommands, 2);
-    assert.strictEqual(fromDb.savedTokens, 4600);
-    assert.strictEqual(fromDb.topCommands[0].command, "cargo test");
-    assert.strictEqual(fromDb.topCommands[1].command, "git status");
+    for (const invalidGain of [
+      undefined, // No RTK binary.
+      { summary: { total_commands: 12 } },
+      { summary: { total_commands: 12, total_input: "", total_output: 0 } },
+      { summary: { total_commands: 12, total_input: 10000, total_output: 3000, total_saved: -1 } },
+    ]) {
+      const fromDb = await getRtkCliStats({
+        platform: "linux",
+        home: tmpDir,
+        acpRoot: join(tmpDir, "acp"),
+        env: { PATH: invalidGain ? "/usr/local/bin" : "", RTK_DB_PATH: dbPath },
+        existsSync: (p) => p === dbPath || p === acpDbPath || p === join(tmpDir, "acp") ||
+          (Boolean(invalidGain) && p === "/usr/local/bin/rtk"),
+        allowInTest: true,
+        bypassCache: true,
+        execFile: async () => ({ stdout: JSON.stringify(invalidGain) }),
+      });
+      assert.strictEqual(fromDb.available, true);
+      assert.strictEqual(fromDb.source, "rtk-history-db+rtk-history-db");
+      assert.strictEqual(fromDb.totalCommands, 2);
+      assert.strictEqual(fromDb.savedTokens, 4600);
+      assert.strictEqual(fromDb.topCommands[0].command, "cargo test");
+      assert.strictEqual(fromDb.topCommands[1].command, "git status");
+    }
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

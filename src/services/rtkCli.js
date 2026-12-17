@@ -792,18 +792,31 @@ function emptyCliStats(extra = {}) {
   };
 }
 
+function parseGainNumber(value) {
+  if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return NaN;
+  const number = Number(value);
+  return Number.isFinite(number) && number >= 0 ? number : NaN;
+}
+
 function normalizeGainJson(raw) {
-  if (!raw || typeof raw !== "object") return emptyCliStats();
-  const summary = raw.summary || raw.total || raw;
-  const totalCommands = Number(summary.total_commands ?? summary.commands ?? raw.total_commands ?? 0) || 0;
-  const inputTokens = Number(summary.input_tokens ?? summary.original_tokens ?? raw.input_tokens ?? 0) || 0;
-  const outputTokens = Number(summary.output_tokens ?? summary.filtered_tokens ?? raw.output_tokens ?? 0) || 0;
-  const savedTokens =
-    Number(summary.saved_tokens ?? summary.tokens_saved ?? raw.saved_tokens) ||
-    Math.max(0, inputTokens - outputTokens);
-  const savingsPct =
-    Number(summary.savings_pct ?? summary.savings_percent ?? summary.reduction_pct) ||
-    (inputTokens > 0 ? (savedTokens / inputTokens) * 100 : 0);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const summary = raw.summary ?? raw.total ?? raw;
+  if (typeof summary !== "object" || Array.isArray(summary)) return null;
+
+  const totalCommands = parseGainNumber(summary.total_commands ?? summary.commands ?? raw.total_commands);
+  const inputTokens = parseGainNumber(summary.total_input ?? summary.input_tokens ?? summary.original_tokens ?? raw.input_tokens);
+  const outputTokens = parseGainNumber(summary.total_output ?? summary.output_tokens ?? summary.filtered_tokens ?? raw.output_tokens);
+  if (![totalCommands, inputTokens, outputTokens].every(Number.isSafeInteger)) return null;
+
+  const savedTokens = parseGainNumber(
+    summary.total_saved ?? summary.saved_tokens ?? summary.tokens_saved ?? raw.saved_tokens ?? Math.max(0, inputTokens - outputTokens),
+  );
+  if (!Number.isSafeInteger(savedTokens)) return null;
+  const savingsPct = parseGainNumber(
+    summary.avg_savings_pct ?? summary.savings_pct ?? summary.savings_percent ?? summary.reduction_pct ??
+      (inputTokens > 0 ? (savedTokens / inputTokens) * 100 : 0),
+  );
+  if (!Number.isFinite(savingsPct)) return null;
 
   const daily = Array.isArray(raw.daily)
     ? raw.daily.map((d) => ({
@@ -962,8 +975,10 @@ export async function getRtkCliStats(options = {}) {
       const { stdout } = await execFn(binaryPath, ["gain", "--all", "--format", "json"], { timeoutMs: 5000 });
       const parsed = JSON.parse(stdout);
       const normalized = normalizeGainJson(parsed);
-      parts.push(normalized);
-      primaryLoaded = true;
+      if (normalized) {
+        parts.push(normalized);
+        primaryLoaded = true;
+      }
     } catch {}
   }
 

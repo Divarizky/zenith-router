@@ -29,6 +29,7 @@ test("nav renders all 7 items so none is cut off at any width", async () => {
     assert.ok(nav.includes(`<span>${label}</span>`), `missing nav item ${label}`);
   }
   assert.strictEqual((nav.match(/class="nav-link/g) || []).length, 7);
+  assert.match(nav, /href="\/dashboard\/token-saver"[^>]*class="nav-link/);
 });
 
 test("nav has an accessible name and marks only the active item with aria-current", async () => {

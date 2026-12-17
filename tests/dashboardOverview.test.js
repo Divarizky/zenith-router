@@ -78,6 +78,8 @@ test("GET /dashboard - renders asymmetric bento HUD with 4 stat cards, endpoints
   assert.ok(html.includes('<span class="stat-index">02</span>'), "KPI stat 02 exists");
   assert.ok(html.includes('<span class="stat-index">03</span>'), "KPI stat 03 exists");
   assert.ok(html.includes('<span class="stat-index">04</span>'), "KPI stat 04 exists");
+  assert.ok(html.includes('<span class="stat-index">05</span>'), "KPI stat 05 (RTK Token Saver) exists");
+  assert.ok(html.includes("overview-rtk-card"), "Overview RTK summary card exists");
 
   // Bento split grid
   assert.ok(html.includes('class="bento-split-grid"'), "bento-split-grid container exists");

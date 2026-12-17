@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFile, spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -208,13 +208,14 @@ export function findBinary(names, options = {}) {
   const home = options.home || homedir();
   const exists = options.existsSync || existsSync;
   const pathDirs = (env.PATH || "").split(delimiter).filter(Boolean);
-  const { localAppData } = getEnvPaths(env, home);
+  const { appData, localAppData } = getEnvPaths(env, home);
 
   const extraDirs =
     platform === "win32"
       ? [
           join(localAppData, "rtk", "bin"),
           join(localAppData, "Programs", "rtk"),
+          join(appData, "npm"),
           join(home, ".cargo", "bin"),
           join(home, "scoop", "shims"),
           join(home, ".local", "bin"),
@@ -225,6 +226,7 @@ export function findBinary(names, options = {}) {
           "/home/linuxbrew/.linuxbrew/bin",
           join(home, ".cargo", "bin"),
           join(home, ".local", "bin"),
+          join(home, ".bun", "bin"),
         ];
 
   const allDirs = [...new Set([...pathDirs, ...extraDirs])];
@@ -282,6 +284,36 @@ export function getRtkDbPath(options = {}) {
 }
 
 /**
+ * Discover isolated rtk history.db files inside agy-zenith ACP worker homes
+ * (~/.config/zenith-router/acp/<id>/home/...).
+ */
+export function getAcpRtkDbPaths(options = {}) {
+  const home = options.home || homedir();
+  const exists = options.existsSync || existsSync;
+  const readDir = options.readdirSync || readdirSync;
+  const acpRoot = options.acpRoot || join(home, ".config", "zenith-router", "acp");
+  if (!exists(acpRoot)) return [];
+
+  const found = [];
+  try {
+    const entries = readDir(acpRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry?.isDirectory?.()) continue;
+      const acpHome = join(acpRoot, entry.name, "home");
+      const candidate = getRtkDbPath({
+        ...options,
+        home: acpHome,
+        env: {},
+      });
+      if (exists(candidate)) {
+        found.push(candidate);
+      }
+    }
+  } catch {}
+  return found;
+}
+
+/**
  * Detect which supported AI coding harnesses are installed on this device.
  */
 export function detectInstalledHarnesses(options = {}) {
@@ -323,7 +355,7 @@ async function runExec(cmd, args, options = {}) {
     timeout,
     maxBuffer: 2 * 1024 * 1024,
     windowsHide: true,
-    env: options.env || process.env,
+    env: { RTK_TELEMETRY_DISABLED: "1", ...(options.env || process.env) },
   });
 }
 
@@ -383,9 +415,11 @@ async function installWindowsPrebuilt(options = {}) {
     throw new Error(`GitHub release lookup failed (${releaseRes.status})`);
   }
   const release = await releaseRes.json();
-  const asset = (release.assets || []).find(
+  const assets = (release.assets || []).filter(
     (a) => /windows|pc-windows-msvc/i.test(a.name) && /\.zip$/i.test(a.name)
   );
+  const archPattern = process.arch === "arm64" ? /aarch64|arm64/i : /x86_64|amd64|x64/i;
+  const asset = assets.find((a) => archPattern.test(a.name)) || assets[0];
   if (!asset?.browser_download_url) {
     throw new Error("No Windows prebuilt zip found in latest release");
   }
@@ -416,6 +450,15 @@ async function installWindowsPrebuilt(options = {}) {
   if (!existsSync(installedBin)) {
     throw new Error("rtk.exe missing after archive extraction");
   }
+  // Best-effort: add installDir to Windows User PATH so agent hooks can invoke `rtk` directly.
+  try {
+    const escapedDir = installDir.replace(/'/g, "''");
+    await runShellCommand("powershell", [
+      "-NoProfile",
+      "-Command",
+      `$p = [Environment]::GetEnvironmentVariable('Path', 'User'); if (-not ($p -split ';' | Where-Object { $_ -eq '${escapedDir}' })) { [Environment]::SetEnvironmentVariable('Path', (($p ? ($p.TrimEnd(';') + ';') : '') + '${escapedDir}'), 'User') }`,
+    ]);
+  } catch {}
   return installedBin;
 }
 
@@ -637,6 +680,41 @@ export async function previewRtkInit(options = {}) {
 }
 
 /**
+ * Ensure Pi's generated rtk.ts extension uses the absolute rtk binary path
+ * (so Pi works even when ~/.local/bin or Homebrew is missing from its PATH)
+ * and syncs to PI_CODING_AGENT_DIR if configured.
+ */
+export function patchPiRtkExtension(options = {}) {
+  const binaryPath = options.binaryPath;
+  if (!binaryPath) return false;
+  const home = options.home || homedir();
+  const env = options.env || process.env;
+  const exists = options.existsSync || existsSync;
+  const read = options.readFileSync || readFileSync;
+  const write = options.writeFileSync || writeFileSync;
+  const mkDir = options.mkdirSync || mkdirSync;
+
+  const defaultExtPath = join(home, ".pi", "agent", "extensions", "rtk.ts");
+  if (!exists(defaultExtPath)) return false;
+
+  const raw = read(defaultExtPath, "utf8");
+  const patched = raw.replaceAll('pi.exec("rtk",', `pi.exec(${JSON.stringify(binaryPath)},`);
+  if (patched !== raw) {
+    write(defaultExtPath, patched, "utf8");
+  }
+
+  if (env.PI_CODING_AGENT_DIR) {
+    const customExtDir = join(env.PI_CODING_AGENT_DIR, "extensions");
+    const customExtPath = join(customExtDir, "rtk.ts");
+    if (customExtPath !== defaultExtPath) {
+      mkDir(customExtDir, { recursive: true });
+      write(customExtPath, patched, "utf8");
+    }
+  }
+  return true;
+}
+
+/**
  * Execute `rtk init` for selected (or all detected) harnesses.
  */
 export async function syncRtkHarnesses(options = {}) {
@@ -663,9 +741,14 @@ export async function syncRtkHarnesses(options = {}) {
   const failed = [];
 
   for (const harness of targets) {
-    const args = ["init", ...harness.initFlags];
+    const args = ["init", ...harness.initFlags, "--auto-patch"];
     try {
       const { stdout, stderr } = await execFn(binaryPath, args, { timeoutMs: 15000 });
+      if (harness.id === "pi" && (!isTestRun() || options.allowInTest)) {
+        try {
+          patchPiRtkExtension({ ...options, binaryPath });
+        } catch {}
+      }
       synced.push(harness.id);
       results.push({
         id: harness.id,
@@ -812,9 +895,53 @@ function readStatsFromSqlite(dbPath) {
   }
 }
 
+function mergeCliStats(parts) {
+  const valid = parts.filter((p) => p && p.available);
+  if (valid.length === 0) return emptyCliStats();
+  if (valid.length === 1) return valid[0];
+
+  let totalCommands = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let savedTokens = 0;
+  const cmdMap = new Map();
+
+  for (const part of valid) {
+    totalCommands += Number(part.totalCommands || 0);
+    inputTokens += Number(part.inputTokens || 0);
+    outputTokens += Number(part.outputTokens || 0);
+    savedTokens += Number(part.savedTokens || 0);
+    for (const cmd of part.topCommands || []) {
+      const key = String(cmd.command || "unknown");
+      const prev = cmdMap.get(key) || { command: key, count: 0, savedTokens: 0 };
+      prev.count += Number(cmd.count || 0);
+      prev.savedTokens += Number(cmd.savedTokens || 0);
+      cmdMap.set(key, prev);
+    }
+  }
+
+  const savingsPct = inputTokens > 0 ? Number(((savedTokens / inputTokens) * 100).toFixed(1)) : 0;
+  const topCommands = [...cmdMap.values()]
+    .sort((a, b) => b.savedTokens - a.savedTokens)
+    .slice(0, 10);
+
+  return {
+    available: true,
+    source: valid.map((v) => v.source).filter(Boolean).join("+"),
+    totalCommands,
+    inputTokens,
+    outputTokens,
+    savedTokens,
+    savingsPct,
+    daily: valid[0].daily || [],
+    topCommands,
+  };
+}
+
 /**
  * Fetch token savings stats from rtk-ai/rtk (cached for 15s).
- * Prefers `rtk gain --all --format json` and falls back to reading `history.db`.
+ * Prefers `rtk gain --all --format json`, falls back to `history.db`,
+ * and includes isolated agy-zenith ACP profile databases.
  */
 export async function getRtkCliStats(options = {}) {
   const now = Date.now();
@@ -823,30 +950,37 @@ export async function getRtkCliStats(options = {}) {
     return statsCache.data;
   }
 
+  const parts = [];
   const binaryPath = findRtkBinary(options);
   const execFn = options.execFile || runExec;
+  const primaryDbPath = getRtkDbPath(options);
+  const exists = options.existsSync || existsSync;
 
+  let primaryLoaded = false;
   if (binaryPath && (!isTestRun() || options.allowInTest)) {
     try {
       const { stdout } = await execFn(binaryPath, ["gain", "--all", "--format", "json"], { timeoutMs: 5000 });
       const parsed = JSON.parse(stdout);
       const normalized = normalizeGainJson(parsed);
-      statsCache = { fetchedAt: now, data: normalized };
-      return normalized;
+      parts.push(normalized);
+      primaryLoaded = true;
     } catch {}
   }
 
-  const dbPath = getRtkDbPath(options);
-  const exists = options.existsSync || existsSync;
-  if (exists(dbPath)) {
+  if (!primaryLoaded && exists(primaryDbPath)) {
     try {
-      const fromDb = readStatsFromSqlite(dbPath);
-      statsCache = { fetchedAt: now, data: fromDb };
-      return fromDb;
+      parts.push(readStatsFromSqlite(primaryDbPath));
     } catch {}
   }
 
-  const empty = emptyCliStats();
-  statsCache = { fetchedAt: now, data: empty };
-  return empty;
+  for (const acpDb of getAcpRtkDbPaths(options)) {
+    if (acpDb === primaryDbPath) continue;
+    try {
+      parts.push(readStatsFromSqlite(acpDb));
+    } catch {}
+  }
+
+  const merged = mergeCliStats(parts);
+  statsCache = { fetchedAt: now, data: merged };
+  return merged;
 }

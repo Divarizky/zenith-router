@@ -88,6 +88,13 @@ export function renderOverviewPage(port = 20120, lang = DEFAULT_LANGUAGE) {
         <div class="value">${freeModelsCount} <span style="font-size: 1rem; color: var(--text-muted); font-weight: 600;">${currentLang === "en" ? "free" : "gratis"}</span> / ${zenithCombos.length} <span style="font-size: 1rem; color: var(--text-muted); font-weight: 600;">combos</span></div>
         <div class="sub"><a href="/dashboard/providers" style="color: inherit; text-decoration: underline;">${currentLang === "en" ? "Manage in Providers & Combos &rarr;" : "Kelola di Providers &amp; Combos &rarr;"}</a></div>
       </div>
+      <div class="card stat" id="overview-rtk-card">
+        <span class="stat-index">05</span>
+        <div class="editorial-label">[TOKEN KILLER]</div>
+        <div class="label">RTK Token Saver</div>
+        <div class="value" id="overview-rtk-saved">${Number(usageToday.summary?.total_saved_tokens || 0).toLocaleString()} <span style="font-size: 1rem; color: var(--text-muted); font-weight: 600;">tok</span></div>
+        <div class="sub" id="overview-rtk-sub"><a href="/dashboard/token-saver" style="color: inherit; text-decoration: underline;">${currentLang === "en" ? "Open Token Saver &rarr;" : "Buka Token Saver &rarr;"}</a></div>
+      </div>
     </div>
 
     <!-- Split Bento Section (2 Kolom) -->
@@ -564,6 +571,32 @@ export function renderOverviewPage(port = 20120, lang = DEFAULT_LANGUAGE) {
         if (window.__zrSwapCleanups) {
           window.__zrSwapCleanups.push(function () { if (es) { es.close(); es = null; } });
         }
+      })();
+      (function () {
+        var savedEl = document.getElementById("overview-rtk-saved");
+        var subEl = document.getElementById("overview-rtk-sub");
+        if (!savedEl || !subEl) return;
+        Promise.all([
+          fetch("/api/rtk/stats", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+          fetch("/api/rtk/status", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+        ]).then(function (pair) {
+          var stats = pair[0];
+          var status = pair[1];
+          if (stats) {
+            var combined = Number(stats.combinedSavedTokens || 0);
+            var cliPct = stats.cli && stats.cli.available && Number(stats.cli.savingsPct) > 0
+              ? " (-" + Number(stats.cli.savingsPct).toFixed(1) + "%)"
+              : "";
+            savedEl.innerHTML = combined.toLocaleString() + ' <span style="font-size: 1rem; color: var(--text-muted); font-weight: 600;">tok' + cliPct + "</span>";
+          }
+          if (status) {
+            var detected = (status.harnesses || []).filter(function (h) { return h.detected; }).length;
+            var synced = (status.harnesses || []).filter(function (h) { return h.synced; }).length;
+            var cliLabel = status.installed ? (status.version || "rtk") : "CLI off";
+            var newBadge = status.newHarnessCount > 0 ? " &bull; " + status.newHarnessCount + " NEW" : "";
+            subEl.innerHTML = '<a href="/dashboard/token-saver" style="color: inherit; text-decoration: underline;">' + cliLabel + " &middot; " + synced + "/" + detected + " harness" + newBadge + " &rarr;</a>";
+          }
+        });
       })();
     </script>
   `;

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert";
+import { Script } from "node:vm";
 import { initDb, addConnection } from "../src/db/index.js";
 import { recordUsage } from "../src/services/usage.js";
 import { setCustomQuotaFetcher } from "../src/services/quota.js";
@@ -134,6 +135,81 @@ test("GET /dashboard/settings - renders Settings page with form", async () => {
   assert.ok(!html.includes("Auto Sinkron Kuota"));
 });
 
+test("GET /dashboard/token-saver - rendered RTK script handles all four buttons", async () => {
+  initDb(":memory:");
+  const html = await (await app.request("/dashboard/token-saver")).text();
+  const code = Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g), (match) => match[1])
+    .find((script) => script.includes("/api/rtk/status"));
+  assert.ok(code, "rendered RTK script exists");
+  const script = new Script(code, { filename: "rendered-settings-rtk.js" });
+
+  const elements = new Map();
+  const handlers = new Map();
+  const requests = [];
+  const harness = { id: "codex", name: "Codex", detected: true };
+  const status = { platform: "linux", installed: true, version: "rtk test", harnesses: [harness] };
+  const outcomes = [
+    { name: "Codex", command: "rtk init --codex", output: "Codex output", ok: true },
+    { name: "Pi", command: "rtk init --pi", output: "Pi output", ok: false },
+  ];
+  const responses = {
+    "/api/rtk/status": status,
+    "/api/rtk/stats": { cli: { available: false, savedTokens: 0 }, gateway: { savedTokens: 0 }, combinedSavedTokens: 0 },
+    "/api/rtk/install": { status },
+    "/api/rtk/preview": { previews: outcomes },
+    "/api/rtk/sync": { results: outcomes, status },
+  };
+  script.runInNewContext({
+    document: {
+      getElementById(id) {
+        if (!elements.has(id)) {
+          elements.set(id, {
+            style: {},
+            querySelectorAll: () => [{ value: "codex" }, { value: "pi" }],
+            addEventListener(event, handler) {
+              if (event === "click") handlers.set(id, handler);
+            },
+          });
+        }
+        return elements.get(id);
+      },
+    },
+    async fetch(url, options = {}) {
+      assert.ok(Object.hasOwn(responses, url), `unexpected fetch: ${url}`);
+      requests.push([options.method || "GET", url, options.body ? JSON.parse(options.body) : null]);
+      return { ok: true, json: async () => responses[url] };
+    },
+  });
+
+  assert.deepStrictEqual(requests, [["GET", "/api/rtk/status", null], ["GET", "/api/rtk/stats", null]]);
+  assert.strictEqual(handlers.size, 5);
+  const statusEl = elements.get("rtk-cli-status-text");
+  const previewEl = elements.get("rtk-preview-box");
+  await handlers.get("rtk-btn-refresh")();
+  assert.match(statusEl.textContent, /Terpasang: rtk test/);
+  assert.match(elements.get("rtk-harness-list").innerHTML, /Codex/);
+
+  statusEl.textContent = "";
+  await handlers.get("rtk-btn-install")();
+  assert.match(statusEl.textContent, /Terpasang: rtk test/);
+  assert.strictEqual(elements.get("rtk-btn-install").disabled, false);
+
+  await handlers.get("rtk-btn-preview")();
+  assert.strictEqual(previewEl.style.display, "block");
+  assert.strictEqual(previewEl.textContent, "[Codex] $ rtk init --codex\nCodex output\n\n---\n\n[Pi] $ rtk init --pi\nPi output");
+
+  await handlers.get("rtk-btn-sync")();
+  assert.strictEqual(previewEl.textContent, "[OK] Codex ($ rtk init --codex)\nCodex output\n\n[ERR] Pi ($ rtk init --pi)\nPi output");
+  assert.strictEqual(elements.get("rtk-btn-sync").disabled, false);
+  assert.deepStrictEqual(requests.slice(2), [
+    ["GET", "/api/rtk/status", null],
+    ["POST", "/api/rtk/install", null],
+    ["POST", "/api/rtk/preview", { agents: ["codex", "pi"] }],
+    ["POST", "/api/rtk/sync", { agents: ["codex", "pi"] }],
+    ["GET", "/api/rtk/stats", null],
+  ]);
+});
+
 test("GET /dashboard/settings - renders DLP and Token Saver settings", async () => {
   initDb(":memory:");
 
@@ -147,12 +223,25 @@ test("GET /dashboard/settings - renders DLP and Token Saver settings", async () 
   assert.ok(html.includes("dlp_mode"));
 });
 
-test("GET /dashboard/token-saver - redirects to settings#tokensaver", async () => {
+test("GET /dashboard/token-saver - renders dedicated Token Saver page and saves settings", async () => {
   initDb(":memory:");
 
   const res = await app.request("/dashboard/token-saver");
-  assert.strictEqual(res.status, 302);
-  assert.strictEqual(res.headers.get("location"), "/dashboard/settings#tokensaver");
+  assert.strictEqual(res.status, 200);
+  const html = await res.text();
+  assert.ok(html.includes("Token Saver"));
+  assert.ok(html.includes("RTK CLI &amp; Multi-Harness Sync"));
+  assert.ok(html.includes("harness-card"));
+  assert.ok(html.includes("ts-log-shell"));
+
+  const postRes = await app.request("/dashboard/token-saver", {
+    method: "POST",
+    body: form({ token_saver_section: "true", token_saver_caveman: "true" }),
+  });
+  assert.strictEqual(postRes.status, 302);
+  assert.strictEqual(postRes.headers.get("location"), "/dashboard/token-saver?saved=1");
+  assert.strictEqual(getSetting("token_saver_rtk"), "false");
+  assert.strictEqual(getSetting("token_saver_caveman"), "true");
 });
 
 test("POST /dashboard/settings - updates settings in SQLite and redirects with saved notice", async () => {

@@ -106,7 +106,7 @@ export function renderUsagePage(port = 20120, query = {}, lang = DEFAULT_LANGUAG
           </div>
           <div class="telemetry-cell is-highlight" id="rtk-telemetry-cell">
             <div class="telemetry-cell-label">
-              <span>RTK TOKEN SAVED</span>
+              <a href="/dashboard/token-saver" style="text-decoration:none;color:inherit;">RTK TOKEN SAVED &rarr;</a>
               <span class="hit-tag" id="rtk-pct-badge">GATEWAY</span>
             </div>
             <div class="telemetry-cell-value" id="rtk-combined-saved">${Number(stats.summary.total_saved_tokens || 0).toLocaleString()}</div>
@@ -114,17 +114,6 @@ export function renderUsagePage(port = 20120, query = {}, lang = DEFAULT_LANGUAG
           </div>
         </div>
       </div>
-    </div>
-
-    <div class="card" id="rtk-cli-usage-card" style="margin-top:16px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-        <div>
-          <h3 style="margin:0;">RTK Token Killer Monitoring</h3>
-          <p class="hint" id="rtk-usage-summary" style="margin:4px 0 0;">Memuat metrik rtk-ai/rtk...</p>
-        </div>
-        <a href="/dashboard/settings#tokensaver" class="btn btn-sm">Kelola Harness &amp; CLI</a>
-      </div>
-      <div id="rtk-top-commands" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;"></div>
     </div>
 
     <!-- Section 2: Quota Channel Modules [ACCOUNT #xx · PROVIDER] -->

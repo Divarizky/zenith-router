@@ -320,21 +320,14 @@ export function renderSettingsPage(port = 20120, query = {}, lang = DEFAULT_LANG
           </div>
         </div>
 
-        <div class="setting-row" id="rtk-cli-panel" style="display:block;padding-top:14px;">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
-            <div>
-              <strong>RTK CLI &amp; Multi-Harness Sync</strong>
-              <p class="hint" id="rtk-cli-status-text" style="margin:4px 0 0;">Memeriksa status rtk-ai/rtk...</p>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn btn-sm" id="rtk-btn-install">Install / Cek CLI</button>
-              <button type="button" class="btn btn-sm" id="rtk-btn-refresh">Scan Harness</button>
-              <button type="button" class="btn btn-sm" id="rtk-btn-preview">Preview Init</button>
-              <button type="button" class="btn btn-primary btn-sm" id="rtk-btn-sync">Sync Terpilih</button>
-            </div>
+        <div class="setting-row">
+          <div class="setting-info">
+            <strong>RTK CLI, Multi-Harness Sync &amp; Monitoring</strong>
+            <p class="hint">Kelola instalasi <code>rtk-ai/rtk</code>, preview &amp; sync harness, serta statistik penghematan token di halaman khusus Token Saver.</p>
           </div>
-          <div id="rtk-harness-list" style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;"></div>
-          <div id="rtk-preview-box" style="display:none;margin-top:12px;padding:10px;border-radius:8px;background:rgba(0,0,0,0.22);border:1px solid var(--border);font-family:monospace;font-size:12px;white-space:pre-wrap;max-height:260px;overflow:auto;"></div>
+          <div class="setting-action">
+            <a href="/dashboard/token-saver" class="btn btn-sm">Buka Token Saver &rarr;</a>
+          </div>
         </div>`,
       })}
 
@@ -427,135 +420,6 @@ export function renderSettingsPage(port = 20120, query = {}, lang = DEFAULT_LANG
         <button type="submit" class="btn btn-primary">Simpan Pengaturan</button>
       </div>
     </form>
-    <script>
-      (function () {
-        const statusEl = document.getElementById("rtk-cli-status-text");
-        const listEl = document.getElementById("rtk-harness-list");
-        const previewEl = document.getElementById("rtk-preview-box");
-        const btnInstall = document.getElementById("rtk-btn-install");
-        const btnRefresh = document.getElementById("rtk-btn-refresh");
-        const btnPreview = document.getElementById("rtk-btn-preview");
-        const btnSync = document.getElementById("rtk-btn-sync");
-        if (!statusEl || !listEl) return;
-
-        let pollTimer = null;
-        function selectedAgents() {
-          return Array.from(listEl.querySelectorAll('input[type="checkbox"]:checked')).map((el) => el.value);
-        }
-        function renderStatus(data) {
-          const st = data.installState || {};
-          if (st.status === "installing") {
-            statusEl.textContent = "OS: " + data.platform + " | Menginstall rtk-ai/rtk: " + (st.message || "berjalan...");
-            if (!pollTimer) pollTimer = setTimeout(() => { pollTimer = null; loadStatus(); }, 2500);
-          } else if (data.installed) {
-            const newInfo = data.newHarnessCount > 0 ? " | " + data.newHarnessCount + " harness baru terdeteksi!" : "";
-            statusEl.textContent = "OS: " + data.platform + " | Terpasang: " + (data.version || data.binaryPath) + newInfo;
-          } else if (st.status === "error") {
-            statusEl.textContent = "OS: " + data.platform + " | Gagal install: " + (st.error || st.message);
-          } else {
-            statusEl.textContent = "OS: " + data.platform + " | rtk-ai/rtk belum terpasang (klik Install / Cek CLI atau aktifkan toggle RTK).";
-          }
-
-          const harnesses = Array.isArray(data.harnesses) ? data.harnesses : [];
-          const sorted = harnesses.slice().sort((a, b) => Number(b.detected) - Number(a.detected));
-          listEl.innerHTML = sorted.map((h) => {
-            const checked = h.detected ? "checked" : "";
-            const badge = h.isNew
-              ? '<span style="color:#ffd166;font-weight:700;">[NEW]</span>'
-              : h.synced
-                ? '<span style="color:#06d6a0;">[SYNCED]</span>'
-                : h.detected
-                  ? '<span style="color:#4cc9f0;">[DETECTED]</span>'
-                  : '<span style="opacity:0.55;">[NOT FOUND]</span>';
-            const reason = h.reason ? '<div style="font-size:11px;opacity:0.7;word-break:break-all;">' + h.reason.replace(/</g, "&lt;") + '</div>' : '';
-            return '<label style="display:flex;align-items:flex-start;gap:8px;padding:8px;border:1px solid var(--border);border-radius:6px;cursor:pointer;opacity:' + (h.detected ? "1" : "0.6") + ';">' +
-              '<input type="checkbox" value="' + h.id + '" ' + checked + ' style="margin-top:3px;" />' +
-              '<div><div style="font-size:13px;font-weight:600;">' + h.name + ' ' + badge + '</div>' +
-              '<div style="font-size:11px;opacity:0.75;">' + h.integration + ' &bull; <code>' + h.initCommand + '</code></div>' + reason + '</div></label>';
-          }).join("");
-        }
-
-        async function loadStatus() {
-          try {
-            const res = await fetch("/api/rtk/status");
-            const data = await res.json();
-            renderStatus(data);
-          } catch (err) {
-            statusEl.textContent = "Gagal memuat status RTK: " + err.message;
-          }
-        }
-
-        btnRefresh?.addEventListener("click", loadStatus);
-        btnInstall?.addEventListener("click", async () => {
-          btnInstall.disabled = true;
-          try {
-            const res = await fetch("/api/rtk/install", { method: "POST" });
-            const data = await res.json();
-            if (data.status) renderStatus(data.status);
-            else await loadStatus();
-          } finally {
-            btnInstall.disabled = false;
-          }
-        });
-
-        btnPreview?.addEventListener("click", async () => {
-          const agents = selectedAgents();
-          previewEl.style.display = "block";
-          previewEl.textContent = "Menjalankan preview (--dry-run)...";
-          try {
-            const res = await fetch("/api/rtk/preview", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ agents }),
-            });
-            const data = await res.json();
-            if (!data.previews || data.previews.length === 0) {
-              previewEl.textContent = "Tidak ada harness terpilih untuk di-preview.";
-              return;
-            }
-            previewEl.textContent = data.previews.map((p) =>
-              "[" + p.name + "] $ " + p.command + "\n" + p.output
-            ).join("\n\n---\n\n");
-          } catch (err) {
-            previewEl.textContent = "Preview gagal: " + err.message;
-          }
-        });
-
-        btnSync?.addEventListener("click", async () => {
-          const agents = selectedAgents();
-          if (agents.length === 0) {
-            previewEl.style.display = "block";
-            previewEl.textContent = "Pilih minimal satu harness untuk di-sync.";
-            return;
-          }
-          btnSync.disabled = true;
-          previewEl.style.display = "block";
-          previewEl.textContent = "Menjalankan rtk init untuk " + agents.join(", ") + "...";
-          try {
-            const res = await fetch("/api/rtk/sync", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ agents }),
-            });
-            const data = await res.json();
-            if (data.error) {
-              previewEl.textContent = "Sync gagal: " + data.error;
-            } else {
-              previewEl.textContent = (data.results || []).map((r) =>
-                "[" + (r.ok ? "OK" : "ERR") + "] " + r.name + " ($ " + r.command + ")\n" + r.output
-              ).join("\n\n");
-            }
-            if (data.status) renderStatus(data.status);
-          } catch (err) {
-            previewEl.textContent = "Sync error: " + err.message;
-          } finally {
-            btnSync.disabled = false;
-          }
-        });
-
-        loadStatus();
-      })();
-    </script>
   `;
 
   return renderLayout({

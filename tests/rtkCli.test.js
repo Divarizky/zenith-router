@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +12,7 @@ import {
   detectInstalledHarnesses,
   previewRtkInit,
   syncRtkHarnesses,
+  patchPiRtkExtension,
   ensureRtkCliInstalled,
   getRtkCliStats,
   resetInstallStateForTest,
@@ -109,7 +110,34 @@ test("previewRtkInit & syncRtkHarnesses run dry-run and init commands for select
   const syncRes = await syncRtkHarnesses({ ...baseOpts, agents: ["claude"] });
   assert.strictEqual(syncRes.ok, true);
   assert.deepStrictEqual(syncRes.synced, ["claude"]);
-  assert.deepStrictEqual(calls.at(-1).args, ["init", "-g", "--agent", "claude"]);
+  assert.deepStrictEqual(calls.at(-1).args, ["init", "-g", "--agent", "claude", "--auto-patch"]);
+});
+
+test("patchPiRtkExtension rewrites rtk binary to absolute path and syncs PI_CODING_AGENT_DIR", () => {
+  const tmpDir = mkdtempSync(join(tmpdir(), "pi-rtk-patch-"));
+  const defaultDir = join(tmpDir, ".pi", "agent", "extensions");
+  const defaultFile = join(defaultDir, "rtk.ts");
+  const customAgentDir = join(tmpDir, "custom-pi");
+  try {
+    mkdirSync(defaultDir, { recursive: true });
+    writeFileSync(defaultFile, 'await pi.exec("rtk", ["--version"]);\nawait pi.exec("rtk", ["rewrite", "--", cmd]);', "utf8");
+
+    const ok = patchPiRtkExtension({
+      binaryPath: "/home/linuxbrew/.linuxbrew/bin/rtk",
+      home: tmpDir,
+      env: { PI_CODING_AGENT_DIR: customAgentDir },
+    });
+    assert.strictEqual(ok, true);
+
+    const updated = readFileSync(defaultFile, "utf8");
+    assert.ok(updated.includes('pi.exec("/home/linuxbrew/.linuxbrew/bin/rtk",'));
+    assert.ok(!updated.includes('pi.exec("rtk",'));
+
+    const customFile = join(customAgentDir, "extensions", "rtk.ts");
+    assert.strictEqual(readFileSync(customFile, "utf8"), updated);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("ensureRtkCliInstalled supports brew on Unix and prebuilt fallback on Windows", async () => {
@@ -155,8 +183,9 @@ test("ensureRtkCliInstalled supports brew on Unix and prebuilt fallback on Windo
 
 test("getRtkCliStats parses rtk gain JSON and falls back to SQLite history.db", async () => {
   resetInstallStateForTest();
-  const fromJson = await getRtkCliStats({
+    const fromJson = await getRtkCliStats({
     platform: "linux",
+    acpRoot: join(tmpdir(), "nonexistent-acp-dir"),
     env: { PATH: "/usr/local/bin" },
     existsSync: (p) => p === "/usr/local/bin/rtk",
     allowInTest: true,
@@ -175,6 +204,8 @@ test("getRtkCliStats parses rtk gain JSON and falls back to SQLite history.db", 
 
   const tmpDir = mkdtempSync(join(tmpdir(), "rtk-db-"));
   const dbPath = join(tmpDir, "history.db");
+  const acpDir = join(tmpDir, "acp", "profile-1", "home", ".local", "share", "rtk");
+  const acpDbPath = join(acpDir, "history.db");
   try {
     const db = new DatabaseSync(dbPath);
     db.exec(`
@@ -183,17 +214,30 @@ test("getRtkCliStats parses rtk gain JSON and falls back to SQLite history.db", 
     `);
     db.close();
 
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(acpDir, { recursive: true });
+    const acpDb = new DatabaseSync(acpDbPath);
+    acpDb.exec(`
+      CREATE TABLE commands (id INTEGER PRIMARY KEY, command TEXT, input_tokens INTEGER, output_tokens INTEGER, saved_tokens INTEGER);
+      INSERT INTO commands (command, input_tokens, output_tokens, saved_tokens) VALUES ('git status', 1000, 400, 600);
+    `);
+    acpDb.close();
+
     const fromDb = await getRtkCliStats({
       platform: "linux",
+      home: tmpDir,
+      acpRoot: join(tmpDir, "acp"),
       env: { PATH: "", RTK_DB_PATH: dbPath },
-      existsSync: (p) => p === dbPath,
+      existsSync: (p) => p === dbPath || p === acpDbPath || p === join(tmpDir, "acp"),
       allowInTest: true,
       bypassCache: true,
     });
     assert.strictEqual(fromDb.available, true);
-    assert.strictEqual(fromDb.source, "rtk-history-db");
-    assert.strictEqual(fromDb.savedTokens, 4000);
+    assert.ok(fromDb.source.includes("rtk-history-db"));
+    assert.strictEqual(fromDb.totalCommands, 2);
+    assert.strictEqual(fromDb.savedTokens, 4600);
     assert.strictEqual(fromDb.topCommands[0].command, "cargo test");
+    assert.strictEqual(fromDb.topCommands[1].command, "git status");
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -3,6 +3,7 @@ const NAV_ITEMS = [
   { id: "providers", key: "nav.providers", href: "/dashboard/providers", icon: "link" },
   { id: "proxies", key: "nav.proxies", href: "/dashboard/proxies", icon: "lan" },
   { id: "usage", key: "nav.usage", href: "/dashboard/usage", icon: "chart" },
+  { id: "token_saver", key: "nav.token_saver", href: "/dashboard/token-saver", icon: "bolt" },
   { id: "keys", key: "nav.api_keys", href: "/dashboard/keys", icon: "key" },
   { id: "settings", key: "nav.settings", href: "/dashboard/settings", icon: "gear" },
 ];

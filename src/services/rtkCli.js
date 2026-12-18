@@ -711,6 +711,31 @@ export function patchPiRtkExtension(options = {}) {
       write(customExtPath, patched, "utf8");
     }
   }
+
+  // If Pi's settings.json defines an explicit `extensions` list (e.g. ["+builtin:mcp"]),
+  // Pi won't load rtk.ts unless its path is listed there as well.
+  const agentDirs = [join(home, ".pi", "agent")];
+  if (env.PI_CODING_AGENT_DIR && env.PI_CODING_AGENT_DIR !== agentDirs[0]) {
+    agentDirs.push(env.PI_CODING_AGENT_DIR);
+  }
+  for (const agentDir of agentDirs) {
+    const settingsPath = join(agentDir, "settings.json");
+    const extPath = join(agentDir, "extensions", "rtk.ts");
+    if (!exists(settingsPath) || !exists(extPath)) continue;
+    try {
+      const parsed = JSON.parse(read(settingsPath, "utf8"));
+      if (parsed && typeof parsed === "object" && Array.isArray(parsed.extensions)) {
+        const alreadyListed = parsed.extensions.some(
+          (item) => typeof item === "string" && (item === extPath || item.endsWith("/rtk.ts") || item.endsWith("\\rtk.ts"))
+        );
+        if (!alreadyListed) {
+          parsed.extensions.push(extPath);
+          write(settingsPath, JSON.stringify(parsed, null, 2) + "\n", "utf8");
+        }
+      }
+    } catch {}
+  }
+
   return true;
 }
 

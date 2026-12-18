@@ -115,12 +115,15 @@ test("previewRtkInit & syncRtkHarnesses run dry-run and init commands for select
 
 test("patchPiRtkExtension rewrites rtk binary to absolute path and syncs PI_CODING_AGENT_DIR", () => {
   const tmpDir = mkdtempSync(join(tmpdir(), "pi-rtk-patch-"));
-  const defaultDir = join(tmpDir, ".pi", "agent", "extensions");
+  const defaultAgentDir = join(tmpDir, ".pi", "agent");
+  const defaultDir = join(defaultAgentDir, "extensions");
   const defaultFile = join(defaultDir, "rtk.ts");
+  const settingsFile = join(defaultAgentDir, "settings.json");
   const customAgentDir = join(tmpDir, "custom-pi");
   try {
     mkdirSync(defaultDir, { recursive: true });
     writeFileSync(defaultFile, 'await pi.exec("rtk", ["--version"]);\nawait pi.exec("rtk", ["rewrite", "--", cmd]);', "utf8");
+    writeFileSync(settingsFile, JSON.stringify({ extensions: ["+builtin:mcp"] }, null, 2), "utf8");
 
     const ok = patchPiRtkExtension({
       binaryPath: "/home/linuxbrew/.linuxbrew/bin/rtk",
@@ -132,6 +135,14 @@ test("patchPiRtkExtension rewrites rtk binary to absolute path and syncs PI_CODI
     const updated = readFileSync(defaultFile, "utf8");
     assert.ok(updated.includes('pi.exec("/home/linuxbrew/.linuxbrew/bin/rtk",'));
     assert.ok(!updated.includes('pi.exec("rtk",'));
+
+    const settingsUpdated = JSON.parse(readFileSync(settingsFile, "utf8"));
+    assert.deepStrictEqual(settingsUpdated.extensions, ["+builtin:mcp", defaultFile]);
+
+    // Idempotent: second run must not duplicate rtk.ts in settings.json.
+    patchPiRtkExtension({ binaryPath: "/home/linuxbrew/.linuxbrew/bin/rtk", home: tmpDir, env: {} });
+    const settingsAfterSecond = JSON.parse(readFileSync(settingsFile, "utf8"));
+    assert.deepStrictEqual(settingsAfterSecond.extensions, ["+builtin:mcp", defaultFile]);
 
     const customFile = join(customAgentDir, "extensions", "rtk.ts");
     assert.strictEqual(readFileSync(customFile, "utf8"), updated);

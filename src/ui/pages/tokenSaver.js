@@ -234,6 +234,57 @@ const TOKEN_SAVER_CSS = `
     border-top: 2px solid var(--line);
     background: var(--surface-2);
   }
+  .ts-live-list {
+    max-height: 340px;
+    overflow-y: auto;
+    background: var(--bg);
+  }
+  .ts-live-row {
+    display: grid;
+    grid-template-columns: 74px 72px 115px minmax(0, 1fr);
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.48rem 0.75rem;
+    border-bottom: 1px solid var(--border-subtle, var(--line));
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px;
+  }
+  .ts-live-row:last-child { border-bottom: none; }
+  .ts-live-row.is-saved { border-left: 4px solid #047857; }
+  [data-theme="dark"] .ts-live-row.is-saved { border-left: 4px solid #6ee7b7; }
+  .ts-live-time { color: var(--text-muted); white-space: nowrap; }
+  .ts-live-src {
+    display: inline-block;
+    text-align: center;
+    padding: 0.1rem 0.35rem;
+    font-size: 10px;
+    font-weight: 900;
+    border: 1.5px solid var(--line);
+    text-transform: uppercase;
+    background: var(--surface-2);
+  }
+  .ts-live-src.is-cli { background: #7dd3fc; color: #09090b; }
+  .ts-live-src.is-gw { background: #fde68a; color: #09090b; }
+  .ts-live-save {
+    display: inline-block;
+    text-align: center;
+    padding: 0.1rem 0.4rem;
+    font-size: 11px;
+    font-weight: 800;
+    border: 1.5px solid var(--line);
+    background: var(--surface-2);
+    white-space: nowrap;
+  }
+  .ts-live-save.is-pos { background: #6ee7b7; color: #09090b; }
+  .ts-live-cmd {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @media (max-width: 700px) {
+    .ts-live-row { grid-template-columns: 64px 58px auto; }
+    .ts-live-cmd { grid-column: 1 / -1; }
+  }
 `;
 
 export function renderTokenSaverPage(port = 20120, query = {}, lang = DEFAULT_LANGUAGE) {
@@ -347,6 +398,30 @@ export function renderTokenSaverPage(port = 20120, query = {}, lang = DEFAULT_LA
           <button type="button" class="btn btn-sm" id="rtk-btn-clear-log" style="padding:2px 8px;font-size:11px;">Clear</button>
         </div>
         <pre id="rtk-preview-box" class="ts-log-body"></pre>
+      </div>
+    </div>
+
+    <div class="card" id="rtk-live-usage-card">
+      <div class="card-head">
+        <h3>Live RTK Usage Log</h3>
+        <div class="ts-btn-group">
+          <select id="rtk-live-source" class="input-select" style="padding:4px 8px;font-size:12px;">
+            <option value="all">ALL (CLI + GATEWAY)</option>
+            <option value="cli">CLI ONLY</option>
+            <option value="gateway">GATEWAY ONLY</option>
+          </select>
+          <button type="button" class="btn btn-sm" id="rtk-live-toggle">Pause</button>
+          <button type="button" class="btn btn-sm" id="rtk-live-refresh">Refresh</button>
+        </div>
+      </div>
+      <div class="ts-log-shell" style="margin-top:0;">
+        <div class="ts-log-header">
+          <span>STREAM // LIVE RTK SAVINGS</span>
+          <span class="harness-badge is-synced" id="rtk-live-badge">LIVE</span>
+        </div>
+        <div id="rtk-live-list" class="ts-live-list">
+          <div style="padding:1rem;color:var(--text-muted);font-family:monospace;font-size:12px;">Memuat live log penggunaan RTK...</div>
+        </div>
       </div>
     </div>
 
@@ -586,6 +661,92 @@ export function renderTokenSaverPage(port = 20120, query = {}, lang = DEFAULT_LA
 
         loadStatus();
         loadStats();
+      })();
+    </script>
+    <script>
+      (function () {
+        var listEl = document.getElementById("rtk-live-list");
+        var sourceEl = document.getElementById("rtk-live-source");
+        var toggleBtn = document.getElementById("rtk-live-toggle");
+        var refreshBtn = document.getElementById("rtk-live-refresh");
+        var badgeEl = document.getElementById("rtk-live-badge");
+        if (!listEl) return;
+
+        var paused = false;
+        function esc(s) {
+          return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+        }
+        function fmtTime(ms) {
+          if (!ms) return "--:--:--";
+          var d = new Date(Number(ms));
+          if (isNaN(d.getTime())) return "--:--:--";
+          return d.toTimeString().slice(0, 8);
+        }
+        function renderRows(events) {
+          if (!Array.isArray(events) || events.length === 0) {
+            listEl.innerHTML = '<div style="padding:1rem;color:var(--text-muted);font-family:monospace;font-size:12px;">Belum ada aktivitas RTK yang tercatat.</div>';
+            return;
+          }
+          listEl.innerHTML = events.map(function (ev) {
+            var isCli = ev.source === "cli";
+            var srcLabel = isCli ? (ev.origin && ev.origin.startsWith("acp:") ? "ACP" : "CLI") : "GW";
+            var srcCls = isCli ? "ts-live-src is-cli" : "ts-live-src is-gw";
+            var saved = Number(ev.savedTokens || 0);
+            var pct = Number(ev.savingsPct || 0);
+            var saveCls = saved > 0 ? "ts-live-save is-pos" : "ts-live-save";
+            var saveTxt = saved > 0
+              ? "-" + pct.toFixed(0) + "% (" + saved.toLocaleString() + ")"
+              : "0 tok";
+            var rowCls = saved > 0 ? "ts-live-row is-saved" : "ts-live-row";
+            var title = esc(ev.command + " | in: " + Number(ev.inputTokens || 0) + " | saved: " + saved + " | origin: " + (ev.origin || ""));
+            return '<div class="' + rowCls + '" title="' + title + '">' +
+              '<span class="ts-live-time">' + fmtTime(ev.timestamp) + '</span>' +
+              '<span class="' + srcCls + '">' + esc(srcLabel) + '</span>' +
+              '<span class="' + saveCls + '">' + esc(saveTxt) + '</span>' +
+              '<span class="ts-live-cmd">' + esc(ev.command) + '</span>' +
+            '</div>';
+          }).join("");
+        }
+
+        async function pollLogs() {
+          if (paused) return;
+          var src = sourceEl ? sourceEl.value : "all";
+          try {
+            var res = await fetch("/api/rtk/logs?limit=40&source=" + encodeURIComponent(src), { cache: "no-store" });
+            if (!res.ok) return;
+            var data = await res.json();
+            renderRows(data.events || []);
+          } catch {}
+        }
+
+        if (sourceEl) sourceEl.addEventListener("change", pollLogs);
+        if (refreshBtn) refreshBtn.addEventListener("click", function () {
+          var prev = paused;
+          paused = false;
+          pollLogs().finally(function () { paused = prev; });
+        });
+        if (toggleBtn) toggleBtn.addEventListener("click", function () {
+          paused = !paused;
+          toggleBtn.textContent = paused ? "Resume" : "Pause";
+          if (badgeEl) {
+            badgeEl.textContent = paused ? "PAUSED" : "LIVE";
+            badgeEl.className = paused ? "harness-badge is-missing" : "harness-badge is-synced";
+          }
+          if (!paused) pollLogs();
+        });
+
+        pollLogs();
+        var timer = setInterval(function () {
+          if (!document.hidden && !paused) pollLogs();
+        }, 3000);
+        var onVis = function () { if (!document.hidden && !paused) pollLogs(); };
+        document.addEventListener("visibilitychange", onVis);
+        if (window.__zrSwapCleanups) {
+          window.__zrSwapCleanups.push(function () {
+            clearInterval(timer);
+            document.removeEventListener("visibilitychange", onVis);
+          });
+        }
       })();
     </script>
   `;

@@ -469,6 +469,7 @@ export function getInstallState() {
 export function resetInstallStateForTest() {
   installPromise = null;
   statsCache = { fetchedAt: 0, data: null };
+  logsCache = { key: "", fetchedAt: 0, data: null };
   installState = {
     status: "idle",
     method: null,
@@ -1023,4 +1024,143 @@ export async function getRtkCliStats(options = {}) {
   const merged = mergeCliStats(parts);
   statsCache = { fetchedAt: now, data: merged };
   return merged;
+}
+
+function toTimestampMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  const parsed = Date.parse(String(value || ""));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function normalizeCliCommandEvent(row, origin = "host") {
+  const inputTokens = Number(row.input_tokens ?? row.original_tokens ?? row.raw_tokens ?? 0) || 0;
+  const outputTokens = Number(row.output_tokens ?? row.filtered_tokens ?? row.compressed_tokens ?? 0) || 0;
+  const savedTokens = Number(row.saved_tokens ?? row.tokens_saved ?? (inputTokens - outputTokens)) || 0;
+  const pct = inputTokens > 0 ? Number(((savedTokens / inputTokens) * 100).toFixed(1)) : 0;
+  const tsMs = toTimestampMs(row.timestamp ?? row.created_at);
+  return {
+    id: `cli:${origin}:${row.id ?? row.invocation_id ?? tsMs}`,
+    source: "cli",
+    origin,
+    timestamp: tsMs,
+    command: String(row.rtk_cmd ?? row.command ?? row.cmd ?? row.name ?? "rtk"),
+    inputTokens,
+    outputTokens,
+    savedTokens,
+    savingsPct: pct,
+  };
+}
+
+function readRecentCommandsFromSqlite(dbPath, origin = "host", limit = 40) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name);
+    const targetTable = tables.find((t) => /command|history|exec|gain/i.test(t));
+    if (!targetTable) return [];
+
+    const cols = db.prepare(`PRAGMA table_info(${targetTable})`).all().map((c) => c.name);
+    const pick = (...candidates) => candidates.find((c) => cols.includes(c)) || null;
+    const cmdCol = pick("rtk_cmd", "command", "cmd", "name");
+    if (!cmdCol) return [];
+
+    const tsCol = pick("timestamp", "created_at", "id");
+    const idCol = pick("id");
+    const inCol = pick("input_tokens", "original_tokens", "raw_tokens");
+    const outCol = pick("output_tokens", "filtered_tokens", "compressed_tokens");
+    const savedCol = pick("saved_tokens", "tokens_saved");
+
+    const selectCols = [
+      idCol ? `${idCol} AS id` : "NULL AS id",
+      tsCol ? `${tsCol} AS timestamp` : "0 AS timestamp",
+      `${cmdCol} AS rtk_cmd`,
+      inCol ? `${inCol} AS input_tokens` : "0 AS input_tokens",
+      outCol ? `${outCol} AS output_tokens` : "0 AS output_tokens",
+      savedCol ? `${savedCol} AS saved_tokens` : "0 AS saved_tokens",
+    ];
+    const orderBy = idCol ? `${idCol} DESC` : tsCol ? `${tsCol} DESC` : "rowid DESC";
+    const rows = db.prepare(`SELECT ${selectCols.join(", ")} FROM ${targetTable} ORDER BY ${orderBy} LIMIT ?`).all(limit);
+    return rows.map((r) => normalizeCliCommandEvent(r, origin));
+  } finally {
+    db.close();
+  }
+}
+
+let logsCache = { key: "", fetchedAt: 0, data: null };
+
+/**
+ * Fetch combined live RTK usage log entries from rtk-ai/rtk (CLI + ACP) and Gateway.
+ */
+export async function getRtkLiveLogs(options = {}) {
+  const limit = Math.min(200, Math.max(1, Number(options.limit) || 40));
+  const source = options.source === "cli" || options.source === "gateway" ? options.source : "all";
+  const cacheKey = `${source}:${limit}`;
+  const now = Date.now();
+  const cacheTtlMs = options.cacheTtlMs ?? 2000;
+  if (!options.bypassCache && logsCache.data && logsCache.key === cacheKey && now - logsCache.fetchedAt < cacheTtlMs) {
+    return logsCache.data;
+  }
+
+  const events = [];
+  const binaryPath = findRtkBinary(options);
+  const execFn = options.execFile || runExec;
+  const primaryDbPath = getRtkDbPath(options);
+  const exists = options.existsSync || existsSync;
+
+  if (source !== "gateway") {
+    let primaryLoaded = false;
+    if (binaryPath && (!isTestRun() || options.allowInTest)) {
+      try {
+        const { stdout } = await execFn(binaryPath, ["gain", "--history", "--format", "json"], { timeoutMs: 5000 });
+        const parsed = JSON.parse(stdout);
+        const rows = Array.isArray(parsed?.commands) ? parsed.commands.slice(0, limit) : [];
+        for (const r of rows) events.push(normalizeCliCommandEvent(r, "host"));
+        primaryLoaded = true;
+      } catch {}
+    }
+
+    if (!primaryLoaded && exists(primaryDbPath)) {
+      try {
+        events.push(...readRecentCommandsFromSqlite(primaryDbPath, "host", limit));
+      } catch {}
+    }
+
+    for (const acpDb of getAcpRtkDbPaths(options)) {
+      if (acpDb === primaryDbPath) continue;
+      const parts = acpDb.split(/[\\/]/);
+      const acpIdx = parts.lastIndexOf("acp");
+      const profileId = acpIdx !== -1 && parts[acpIdx + 1] ? parts[acpIdx + 1].slice(0, 8) : "acp";
+      try {
+        events.push(...readRecentCommandsFromSqlite(acpDb, `acp:${profileId}`, limit));
+      } catch {}
+    }
+  }
+
+  if (source !== "cli" && typeof options.getGatewayLogs === "function") {
+    const gwRows = options.getGatewayLogs(limit) || [];
+    for (const row of gwRows) {
+      const savedTokens = Number(row.saved_tokens || 0);
+      const inputTokens = Number(row.input_tokens || 0);
+      const denom = inputTokens + savedTokens;
+      const pct = denom > 0 ? Number(((savedTokens / denom) * 100).toFixed(1)) : 0;
+      events.push({
+        id: `gw:${row.id ?? row.timestamp}`,
+        source: "gateway",
+        origin: row.provider || "gateway",
+        timestamp: toTimestampMs(row.timestamp),
+        command: `${row.provider || "gateway"}/${row.model || "unknown"}`,
+        inputTokens,
+        outputTokens: Math.max(0, inputTokens),
+        savedTokens,
+        savingsPct: pct,
+      });
+    }
+  }
+
+  events.sort((a, b) => b.timestamp - a.timestamp);
+  const result = {
+    events: events.slice(0, limit),
+    updatedAt: now,
+  };
+  logsCache = { key: cacheKey, fetchedAt: now, data: result };
+  return result;
 }

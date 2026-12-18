@@ -15,6 +15,7 @@ import {
   patchPiRtkExtension,
   ensureRtkCliInstalled,
   getRtkCliStats,
+  getRtkLiveLogs,
   resetInstallStateForTest,
 } from "../src/services/rtkCli.js";
 import { app } from "../src/index.js";
@@ -316,4 +317,57 @@ test("usage_history persists gateway saved_tokens & saved_chars and /api/rtk/* e
   const statsJson = await statsRes.json();
   assert.strictEqual(statsJson.gateway.savedTokens, 42);
   assert.strictEqual(statsJson.gateway.savedChars, 168);
+
+  const logsRes = await app.request("/api/rtk/logs?source=gateway&limit=10");
+  assert.strictEqual(logsRes.status, 200);
+  const logsJson = await logsRes.json();
+  assert.ok(Array.isArray(logsJson.events));
+  assert.strictEqual(logsJson.events[0].source, "gateway");
+  assert.strictEqual(logsJson.events[0].savedTokens, 42);
+});
+
+test("getRtkLiveLogs combines CLI history JSON, ACP SQLite, and gateway logs sorted newest first", async () => {
+  resetInstallStateForTest();
+  const tmpDir = mkdtempSync(join(tmpdir(), "rtk-live-"));
+  const acpDir = join(tmpDir, "acp", "prof-1", "home", ".local", "share", "rtk");
+  const acpDbPath = join(acpDir, "history.db");
+  try {
+    mkdirSync(acpDir, { recursive: true });
+    const acpDb = new DatabaseSync(acpDbPath);
+    acpDb.exec(`
+      CREATE TABLE commands (id INTEGER PRIMARY KEY, timestamp TEXT, rtk_cmd TEXT, input_tokens INTEGER, output_tokens INTEGER, saved_tokens INTEGER);
+      INSERT INTO commands (timestamp, rtk_cmd, input_tokens, output_tokens, saved_tokens) VALUES ('2026-12-18T05:00:10.000Z', 'rtk git diff', 200, 50, 150);
+    `);
+    acpDb.close();
+
+    const result = await getRtkLiveLogs({
+      platform: "linux",
+      home: tmpDir,
+      acpRoot: join(tmpDir, "acp"),
+      env: { PATH: "/usr/local/bin" },
+      existsSync: (p) => p === "/usr/local/bin/rtk" || p === acpDbPath || p === join(tmpDir, "acp"),
+      allowInTest: true,
+      bypassCache: true,
+      execFile: async () => ({
+        stdout: JSON.stringify({
+          commands: [
+            { id: 1, timestamp: "2026-12-18T05:00:30.000Z", rtk_cmd: "rtk git status", input_tokens: 100, output_tokens: 40, saved_tokens: 60 },
+          ],
+        }),
+      }),
+      getGatewayLogs: () => [
+        { id: 9, provider: "openai", model: "gpt-4o", input_tokens: 500, saved_tokens: 100, timestamp: Date.parse("2026-12-18T05:00:20.000Z") },
+      ],
+    });
+
+    assert.strictEqual(result.events.length, 3);
+    assert.strictEqual(result.events[0].command, "rtk git status");
+    assert.strictEqual(result.events[0].source, "cli");
+    assert.strictEqual(result.events[1].command, "openai/gpt-4o");
+    assert.strictEqual(result.events[1].source, "gateway");
+    assert.strictEqual(result.events[2].command, "rtk git diff");
+    assert.ok(result.events[2].origin.startsWith("acp:"));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -19,7 +19,7 @@ import { handleListModels, handleGetModelOptions } from "./gateway/models.js";
 import { handleChat } from "./gateway/chat.js";
 import { handleMessages } from "./gateway/messages.js";
 import { handleResponses } from "./gateway/responses.js";
-import { handleGetUsage, getLastProvider, getRecentUsage, getUsageStats } from "./services/usage.js";
+import { handleGetUsage, getLastProvider, getRecentUsage, getRecentRtkUsage, getUsageStats } from "./services/usage.js";
 import { getSetting, setSetting } from "./services/settings.js";
 import {
   getRtkCliStatus,
@@ -27,6 +27,7 @@ import {
   previewRtkInit,
   syncRtkHarnesses,
   getRtkCliStats,
+  getRtkLiveLogs,
 } from "./services/rtkCli.js";
 import { getActiveProviders } from "./services/trafficGuard.js";
 import { syncWarpReadiness } from "./services/proxyPools.js";
@@ -470,6 +471,15 @@ app.get("/api/rtk/stats", async (c) => {
     },
     combinedSavedTokens: (cli.savedTokens || 0) + gatewaySavedTokens,
   });
+});
+
+app.get("/api/rtk/logs", async (c) => {
+  const rawLimit = String(c.req.query("limit") || "40");
+  const limit = Math.min(200, Math.max(1, Number.parseInt(rawLimit, 10) || 40));
+  const rawSource = String(c.req.query("source") || "all").toLowerCase();
+  const source = rawSource === "cli" || rawSource === "gateway" ? rawSource : "all";
+  const logs = await getRtkLiveLogs({ limit, source, getGatewayLogs: getRecentRtkUsage });
+  return c.json(logs);
 });
 app.post("/dashboard/quota/sync", handleSyncQuotaForm);
 // Manual counterpart of the auto-sync job: refresh every linked provider at once.

@@ -210,16 +210,16 @@ test("GET /dashboard/token-saver - rendered RTK script handles all four buttons"
   ]);
 });
 
-test("GET /dashboard/settings - renders DLP and Token Saver settings", async () => {
+test("GET /dashboard/settings - renders DLP without duplicate Token Saver section", async () => {
   initDb(":memory:");
 
   const res = await app.request("/dashboard/settings");
   assert.strictEqual(res.status, 200);
 
   const html = await res.text();
-  assert.ok(html.includes("Token Saver"));
-  assert.ok(html.includes("token_saver_rtk"));
-  assert.ok(html.includes("token_saver_caveman"));
+  assert.ok(!html.includes('id="tokensaver"'));
+  assert.ok(!html.includes("token_saver_rtk"));
+  assert.ok(!html.includes("token_saver_caveman"));
   assert.ok(html.includes("dlp_mode"));
 });
 

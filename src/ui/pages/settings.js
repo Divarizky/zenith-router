@@ -103,8 +103,6 @@ export function renderSettingsPage(port = 20120, query = {}, lang = DEFAULT_LANG
   const isJitter = settings.request_jitter_enabled !== "false";
   const fallbackModel = settings.default_fallback_model || "";
   const dlpMode = dlpModeFrom(settings);
-  const isRtkEnabled = settings.token_saver_rtk !== "false";
-  const isCavemanEnabled = settings.token_saver_caveman === "true";
   const forcedByBind = !isLoopbackHost(getBindHost());
   const activeKeys = countActiveApiKeys();
   const isSaved = query.saved === "1" || query.saved === "true";
@@ -281,52 +279,6 @@ export function renderSettingsPage(port = 20120, query = {}, lang = DEFAULT_LANG
             <div class="field-action">
               <button type="submit" formaction="/dashboard/settings/password/reset" formmethod="POST" class="btn btn-danger btn-sm btn-reset-pw" data-confirm="Kembalikan password dashboard ke default (123456)? Password saat ini tetap diperlukan." data-confirm-ok="Reset">Reset ke Default (123456)</button>
             </div>
-          </div>
-        </div>`,
-      })}
-
-      ${sectionCard({
-        id: "tokensaver",
-        iconName: "bolt",
-        title: escapeHtml(t("token_saver.title", {}, currentLang)),
-        hint: escapeHtml(t("token_saver.subtitle", {}, currentLang)),
-        rows: `
-        <input type="hidden" name="token_saver_section" value="true" />
-        <div class="setting-row">
-          <div class="setting-info">
-            <strong>${escapeHtml(t("token_saver.rtk_label", {}, currentLang))}</strong>
-            <p class="hint">${escapeHtml(t("token_saver.rtk_hint", {}, currentLang))}</p>
-          </div>
-          <div class="setting-action">
-            <label class="switch" aria-label="RTK">
-              <input type="hidden" name="token_saver_rtk" value="false" />
-              <input type="checkbox" name="token_saver_rtk" value="true" ${isRtkEnabled ? "checked" : ""} />
-              <span class="slider"></span>
-            </label>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-info">
-            <strong>${escapeHtml(t("token_saver.caveman_label", {}, currentLang))}</strong>
-            <p class="hint">${escapeHtml(t("token_saver.caveman_hint", {}, currentLang))}</p>
-          </div>
-          <div class="setting-action">
-            <label class="switch" aria-label="Caveman">
-              <input type="hidden" name="token_saver_caveman" value="false" />
-              <input type="checkbox" name="token_saver_caveman" value="true" ${isCavemanEnabled ? "checked" : ""} />
-              <span class="slider"></span>
-            </label>
-          </div>
-        </div>
-
-        <div class="setting-row">
-          <div class="setting-info">
-            <strong>RTK CLI, Multi-Harness Sync &amp; Monitoring</strong>
-            <p class="hint">Kelola instalasi <code>rtk-ai/rtk</code>, preview &amp; sync harness, serta statistik penghematan token di halaman khusus Token Saver.</p>
-          </div>
-          <div class="setting-action">
-            <a href="/dashboard/token-saver" class="btn btn-sm">Buka Token Saver &rarr;</a>
           </div>
         </div>`,
       })}

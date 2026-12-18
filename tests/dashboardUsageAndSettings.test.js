@@ -233,6 +233,8 @@ test("GET /dashboard/token-saver - renders dedicated Token Saver page and saves 
   assert.ok(html.includes("RTK CLI &amp; Multi-Harness Sync"));
   assert.ok(html.includes("harness-card"));
   assert.ok(html.includes("ts-log-shell"));
+  assert.ok(html.includes("rtk-live-usage-card"));
+  assert.ok(html.includes("/api/rtk/logs"));
 
   const postRes = await app.request("/dashboard/token-saver", {
     method: "POST",

@@ -507,6 +507,29 @@ export function getRecentUsage(limit = 10) {
 }
 
 /**
+ * Latest gateway requests where RTK/Token Saver condensed prompt tokens.
+ */
+export function getRecentRtkUsage(limit = 40) {
+  try {
+    const db = getDb();
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 40));
+    return (
+      db
+        .prepare(
+          `SELECT id, provider, model, input_tokens, saved_tokens, saved_chars, timestamp
+           FROM usage_history
+           WHERE saved_tokens > 0
+           ORDER BY timestamp DESC, id DESC
+           LIMIT ?`
+        )
+        .all(safeLimit) || []
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Provider of the most recent usage record, or "" when none.
  */
 export function getLastProvider() {

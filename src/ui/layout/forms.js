@@ -5,6 +5,7 @@ export const LAYOUT_FORM_CSS = `    /* ===== Tombol ===== */
       border-radius: var(--radius);
       border: var(--bw) solid var(--line);
       background: var(--surface-2); color: var(--text);
+      font-family: inherit;
       font-size: 0.85rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em;
       cursor: pointer; text-decoration: none;
       box-shadow: var(--hard-sm);

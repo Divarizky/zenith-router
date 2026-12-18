@@ -194,7 +194,7 @@ export const TOPOLOGY_STYLES = `    <style>
       }
       .telemetry-grid {
         display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         background: transparent;
       }
       .telemetry-cell {
@@ -207,8 +207,12 @@ export const TOPOLOGY_STYLES = `    <style>
         position: relative;
         background: var(--surface);
       }
+      .telemetry-cell:nth-child(3n),
       .telemetry-cell:last-child {
         border-right: none;
+      }
+      .telemetry-cell:nth-child(-n+3) {
+        border-bottom: 1.5px dashed var(--border-subtle);
       }
       .telemetry-cell-label {
         font-size: var(--text-xs);
@@ -267,24 +271,20 @@ export const TOPOLOGY_STYLES = `    <style>
         .telemetry-grid {
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
-        .telemetry-cell:nth-child(2) {
+        .telemetry-cell:nth-child(3n) {
+          border-right: 1.5px dashed var(--border-subtle);
+        }
+        .telemetry-cell:nth-child(2n),
+        .telemetry-cell:last-child {
           border-right: none;
         }
-        .telemetry-cell:nth-child(1),
-        .telemetry-cell:nth-child(2),
-        .telemetry-cell:nth-child(3),
-        .telemetry-cell:nth-child(4) {
+        .telemetry-cell:nth-child(-n+4) {
           border-bottom: 1.5px dashed var(--border-subtle);
-        }
-        .telemetry-cell:nth-child(5) {
-          grid-column: span 2;
-          border-right: none;
         }
       }
 
       @media (max-width: 420px) {
         .telemetry-grid { grid-template-columns: 1fr; }
-        .telemetry-cell:nth-child(5) { grid-column: auto; }
         .telemetry-cell { border-right: none; border-bottom: 1.5px dashed var(--border-subtle); }
         .telemetry-cell:last-child { border-bottom: none; }
       }

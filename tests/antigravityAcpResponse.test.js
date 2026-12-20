@@ -117,3 +117,17 @@ test("stream parser strips chunk-split assistant role prefixes around tool calls
   proseParser.flush();
   assert.equal(prose.join(""), "Answer with assistant: mid-line intact.");
 });
+
+test("ACP tool payload repairs invalid single backslashes and trailing commas", () => {
+  const regexCall = parseToolCallPayload('{"name":"grep","arguments":{"pattern":"foo\\d+\\s+bar",},}');
+  assert.ok(regexCall);
+  assert.equal(regexCall.function.name, "grep");
+  assert.deepEqual(JSON.parse(regexCall.function.arguments), { pattern: "foo\\d+\\s+bar" });
+});
+
+test("non-stream Zenith parser matches tags case-insensitively", () => {
+  const parsed = parseZenithToolCalls('before <ZENITH_TOOL_CALL>{"name":"read","arguments":{"limit":10}}</ZENITH_TOOL_CALL> after');
+  assert.equal(parsed.malformed, false);
+  assert.equal(parsed.toolCalls.length, 1);
+  assert.equal(parsed.toolCalls[0].function.name, "read");
+});

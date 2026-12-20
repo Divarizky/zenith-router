@@ -1319,6 +1319,28 @@ test("stream corrective turn flushes buffered malformed tool-call chunks", async
   assert.match(await response.text(), /"code":"acp_malformed_tool_call"/);
 });
 
+test("corrective turn succeeds when a valid tool call is emitted alongside a malformed tag", async () => {
+  await reset([TWO_PROFILES[0]]);
+  for (const stream of [false, true]) {
+    const mixed = '<zenith_tool_call>{"name":"ping","arguments":{}}</zenith_tool_call> <zenith_tool_call>{"name":"broken"';
+    const { client } = fakeToolsClient({ initialize: async () => ({ protocolVersion: 1 }), turns: [
+      { updates: [{ sessionUpdate: "tool_call" }] },
+      { updates: [{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: mixed } }] },
+    ] });
+    const response = await executeAntigravityAcp({ body: { ...BODY, stream, tools: [{ type: "function", function: { name: "ping", parameters: {} } }] }, createClient: async () => client });
+    if (!stream) {
+      assert.equal(response.status, 200);
+      const data = await response.json();
+      assert.equal(data.choices[0].finish_reason, "tool_calls");
+      assert.equal(data.choices[0].message.tool_calls[0].function.name, "ping");
+    } else {
+      const bodyText = await response.text();
+      assert.doesNotMatch(bodyText, /"code":"acp_malformed_tool_call"/);
+      assert.match(bodyText, /"name":"ping"/);
+    }
+  }
+});
+
 test("native ACP empty corrective turn returns explicit error in streaming and non-streaming", async () => {
   await reset([TWO_PROFILES[0]]);
   for (const stream of [false, true]) {

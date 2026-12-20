@@ -94,20 +94,26 @@ export function extractBalancedJsonObject(value) {
   return null;
 }
 
-/** Escapes literal JSON control characters that Agy sometimes places in strings. */
+/** Escapes literal JSON control characters and invalid single backslashes inside strings. */
 export function sanitizeJsonControlCharacters(value) {
   if (typeof value !== "string") return value;
   let out = "";
   let inString = false;
   let escaped = false;
-  for (const char of value) {
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
     if (inString) {
       if (escaped) {
         out += char;
         escaped = false;
       } else if (char === "\\") {
-        out += char;
-        escaped = true;
+        const next = value[i + 1];
+        if (next && (`"\\/bfnrt`.includes(next) || (next === "u" && /^[0-9a-fA-F]{4}$/.test(value.slice(i + 2, i + 6))))) {
+          out += char;
+          escaped = true;
+        } else {
+          out += "\\\\";
+        }
       } else if (char === '"') {
         out += char;
         inString = false;
@@ -126,15 +132,49 @@ export function sanitizeJsonControlCharacters(value) {
   return out;
 }
 
+/** Removes trailing commas before } or ] outside JSON string literals. */
+function stripTrailingCommas(value) {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < value.length; i++) {
+    const char = value[i];
+    if (inString) {
+      out += char;
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      out += char;
+      continue;
+    }
+    if (char === ",") {
+      let j = i + 1;
+      while (j < value.length && /\s/.test(value[j])) j++;
+      if (value[j] === "}" || value[j] === "]") continue;
+    }
+    out += char;
+  }
+  return out;
+}
+
 /** Parses one JSON body inside `<zenith_tool_call>...</zenith_tool_call>` into an OpenAI tool_call object, or null if invalid. */
 export function parseToolCallPayload(rawJson) {
   const objectJson = extractBalancedJsonObject(rawJson);
   if (!objectJson) return null;
+  const sanitized = sanitizeJsonControlCharacters(objectJson);
   let parsed;
   try {
-    parsed = JSON.parse(sanitizeJsonControlCharacters(objectJson));
+    parsed = JSON.parse(sanitized);
   } catch {
-    return null;
+    try {
+      parsed = JSON.parse(stripTrailingCommas(sanitized));
+    } catch {
+      return null;
+    }
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const name = typeof parsed.name === "string" ? parsed.name.trim() : "";
@@ -159,22 +199,26 @@ export function parseZenithToolCalls(rawText) {
   let out = "";
   let cursor = 0;
   while (cursor < rawText.length) {
-    const openIdx = rawText.indexOf(ZENITH_TOOL_CALL_OPEN, cursor);
-    if (openIdx === -1) {
-      out += rawText.slice(cursor);
+    const remaining = rawText.slice(cursor);
+    const openMatch = remaining.match(/<zenith_tool_call\s*>/i);
+    if (!openMatch) {
+      out += remaining;
       break;
     }
+    const openIdx = cursor + openMatch.index;
+    const bodyStart = openIdx + openMatch[0].length;
     out += rawText.slice(cursor, openIdx).replace(ASSISTANT_BEFORE_TAG_RE, "");
-    const closeIdx = rawText.indexOf(ZENITH_TOOL_CALL_CLOSE, openIdx + ZENITH_TOOL_CALL_OPEN.length);
-    if (closeIdx === -1) {
+    const closeMatch = rawText.slice(bodyStart).match(/<\/zenith_tool_call\s*>/i);
+    if (!closeMatch) {
       malformed = true;
       break;
     }
-    const inner = rawText.slice(openIdx + ZENITH_TOOL_CALL_OPEN.length, closeIdx);
+    const closeIdx = bodyStart + closeMatch.index;
+    const inner = rawText.slice(bodyStart, closeIdx);
     const toolCall = parseToolCallPayload(inner);
     if (toolCall) toolCalls.push(toolCall);
     else malformed = true;
-    cursor = closeIdx + ZENITH_TOOL_CALL_CLOSE.length;
+    cursor = closeIdx + closeMatch[0].length;
   }
   const cleaned = stripLeakedRolePrefixes(stripLeakedToolResults(out));
   return {

@@ -335,6 +335,7 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
             outputText = "";
             malformedToolCall = false;
             emittedMessageText = false;
+            sawNativeToolCall = false;
             result = await client.prompt({ sessionId, prompt: [{ type: "text", text: correctivePrompt }] });
             acpUsage = mergeAcpUsage(acpUsage, mapAcpUsage(result?.usage));
             if (consumerCancelled || settled || overflowed) return;
@@ -342,7 +343,9 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
               toolParser.flush();
               if (overflowed || settled || consumerCancelled) return;
             }
-            if (malformedToolCall || (sawNativeToolCall && !emittedMessageText && toolCallCount === 0)) {
+            const truncated = ["max_tokens", "max_turn_requests"].includes(result?.stopReason);
+            if (!truncated && toolCallCount === 0 && (malformedToolCall || (sawNativeToolCall && !emittedMessageText))) {
+              if (malformedToolCall) console.warn(`[acp] malformed tool call after corrective prompt (stream, model=${body.model})`);
               finishError(malformedToolCall ? "acp_malformed_tool_call" : "acp_empty_tool_turn", malformedToolCall ? "ACP returned a malformed tool call after the corrective prompt" : "ACP returned an empty native-tool turn after the corrective prompt");
               turnError = Object.assign(new Error(malformedToolCall ? "ACP malformed tool call" : "ACP empty native-tool turn"), { code: malformedToolCall ? "acp_malformed_tool_call" : "acp_empty_tool_turn" });
               return;
@@ -737,7 +740,11 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
       stopReason = result?.stopReason;
       text = collector.text();
       parsed = parseZenithToolCalls(text);
-      if (parsed.malformed) return openAiError("ACP returned a malformed tool call after the corrective prompt", "upstream_error", "acp_malformed_tool_call", 502);
+      const truncated = ["max_tokens", "max_turn_requests"].includes(stopReason);
+      if (!truncated && parsed.malformed && parsed.toolCalls.length === 0) {
+        console.warn(`[acp] malformed tool call after corrective prompt (non-stream, model=${body.model}, len=${text.length})`);
+        return openAiError("ACP returned a malformed tool call after the corrective prompt", "upstream_error", "acp_malformed_tool_call", 502);
+      }
       if (collector.sawNativeToolCall() && !text && parsed.toolCalls.length === 0) return openAiError("ACP returned an empty native-tool turn after the corrective prompt", "upstream_error", "acp_empty_tool_turn", 502);
     }
     const finishReason = mapStopReason(stopReason);

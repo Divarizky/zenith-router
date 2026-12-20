@@ -161,6 +161,10 @@ export function getProxyHealth(pool, now = Date.now()) {
   };
 }
 
+export function getProxyHealthState(pool, now = Date.now()) {
+  return getProxyHealth(pool, now).state;
+}
+
 export async function testProxyPool(id) {
   const pool = getProxyPoolById(Number(id));
   if (!pool) throw new Error("Proxy tidak ditemukan.");

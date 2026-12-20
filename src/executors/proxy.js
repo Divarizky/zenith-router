@@ -328,9 +328,12 @@ export async function proxyFetch(targetUrl, options = {}, proxyUrl) {
 
       // tlsCa hanya diisi oleh tes (CA lokal). Produksi tidak mengirim opsi ini,
       // jadi verifikasi sertifikat tetap penuh.
+      // Batasi ecdhCurve ke X25519:P-256 agar ClientHello TLS 1.3 tidak memicu
+      // PMTU blackhole (X25519MLKEM768 > 1280B) di atas tunnel WireGuard WARP.
       const tlsSocket = tls.connect({
         socket,
         servername: target.hostname,
+        ecdhCurve: "X25519:P-256",
         ...(options.tlsCa ? { ca: options.tlsCa } : {}),
       });
 

@@ -312,7 +312,9 @@ export async function handleBridgeRequest(
   {
     fetchImpl = globalThis.fetch,
     proxyFetchImpl = proxyFetch,
-    useBunProxy = typeof Bun !== "undefined",
+    // Gunakan proxyFetchImpl (node:tls dengan ecdhCurve X25519:P-256) alih-alih
+    // Bun.fetch({ proxy }) agar tidak terkena PMTU blackhole PQ TLS 1.3 di atas WARP.
+    useBunProxy = false,
   } = {},
 ) {
   const url = new URL(req.url, "http://127.0.0.1");

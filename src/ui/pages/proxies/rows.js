@@ -26,15 +26,20 @@ function renderEgressIpLine(pool, duplicateIds = new Set()) {
 }
 
 function renderProxyRow(pool, noAuthRotatingProviders = [], duplicateIds = new Set(), index = 0) {
-  const isOk = Boolean(pool.last_test_ok);
+  const health = pool.health || { state: pool.healthState || "unknown", stale: Boolean(pool.healthStale) };
+  const healthState = health.state;
+  const isOk = healthState === "ok";
   const hasTested = Boolean(pool.last_test_at);
   const serialNo = `#${String(index + 1).padStart(2, "0")}`;
 
-  const testBadge = hasTested
-    ? isOk
-      ? `<span class="pill pill-success" title="Tes terakhir sukses"><span class="dot"></span>ok</span>`
-      : `<span class="pill pill-warning" title="Tes terakhir gagal"><span class="dot"></span>error</span>`
-    : `<span class="pill" title="Belum pernah dites"><span class="dot"></span>unknown (Belum dites)</span>`;
+  const testBadge =
+    healthState === "ok"
+      ? `<span class="pill pill-success" data-proxy-health="${pool.id}" data-health-state="ok" title="Tes terakhir segar dan sukses"><span class="dot"></span>ok</span>`
+      : healthState === "error"
+        ? `<span class="pill pill-warning" data-proxy-health="${pool.id}" data-health-state="error" title="Tes terakhir segar dan gagal"><span class="dot"></span>error</span>`
+        : healthState === "stale"
+          ? `<span class="pill pill-warning" data-proxy-health="${pool.id}" data-health-state="stale" title="Hasil tes kedaluwarsa (melewati TTL), perlu dites ulang"><span class="dot"></span>stale (Kedaluwarsa)</span>`
+          : `<span class="pill" data-proxy-health="${pool.id}" data-health-state="unknown" title="Belum pernah dites"><span class="dot"></span>unknown (Belum dites)</span>`;
 
   const activeBadge = pool.is_active
     ? `<span class="pill pill-success">active</span>`
@@ -94,15 +99,20 @@ function renderProxyRow(pool, noAuthRotatingProviders = [], duplicateIds = new S
   const maskedCredJson = escapeHtml(JSON.stringify(pool.hasRotateToken ? "****" : ""));
   const boundIdsJson = JSON.stringify(pool.boundAccountIds || []);
 
-  const testDetail = hasTested
-    ? `Last tested: ${fmtTestTime(pool.last_test_at)}${
-        pool.last_test_ms != null ? ` &middot; ${pool.last_test_ms} ms` : ""
-      }${
-        !isOk && pool.last_test_error
-          ? ` &middot; <span style="color:var(--danger);">${escapeHtml(String(pool.last_test_error))}</span>`
-          : ""
-      }`
-    : "Last tested: Never (Belum dites)";
+  const testDetail =
+    healthState === "stale"
+      ? `Last tested: ${fmtTestTime(pool.last_test_at)}${
+          pool.last_test_ms != null ? ` &middot; ${pool.last_test_ms} ms` : ""
+        } &middot; <span style="color:var(--warning, var(--text-muted));">stale (kedaluwarsa, perlu dites ulang)</span>`
+      : hasTested
+        ? `Last tested: ${fmtTestTime(pool.last_test_at)}${
+            pool.last_test_ms != null ? ` &middot; ${pool.last_test_ms} ms` : ""
+          }${
+            !isOk && pool.last_test_error
+              ? ` &middot; <span style="color:var(--danger);">${escapeHtml(String(pool.last_test_error))}</span>`
+              : ""
+          }`
+        : "Last tested: Never (Belum dites)";
 
   const boundChips =
     pool.boundAccounts && pool.boundAccounts.length > 0

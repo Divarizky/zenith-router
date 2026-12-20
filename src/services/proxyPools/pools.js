@@ -131,6 +131,36 @@ export function importProxyLines(rawText) {
 export const PROXY_TEST_TIMEOUT_MS = 8000;
 const PROXY_TEST_URL = "http://www.gstatic.com/generate_204";
 
+// Hasil tes kesehatan manual tetap ditampilkan sebagai ok/error hanya selama
+// jendela ini. Setelah lewat TTL, hasil lama dianggap kedaluwarsa (stale)
+// dan tidak boleh lagi tampil seolah kondisi proxy saat ini.
+export const PROXY_HEALTH_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * Status kesehatan efektif sebuah pool pada `now`:
+ * - "unknown": belum pernah dites (last_test_at kosong)
+ * - "stale": hasil tes sudah melewati TTL
+ * - "ok" / "error": hasil tes masih segar
+ * Status ini hanya untuk tampilan; tidak mengubah is_active maupun routing.
+ */
+export function getProxyHealth(pool, now = Date.now()) {
+  const testedAt = Number(pool?.last_test_at) || 0;
+  if (!testedAt) {
+    return { state: "unknown", stale: false, testedAt: null, ageMs: null, ttlMs: PROXY_HEALTH_TTL_MS };
+  }
+  const ageMs = Math.max(0, Number(now) - testedAt);
+  if (ageMs > PROXY_HEALTH_TTL_MS) {
+    return { state: "stale", stale: true, testedAt, ageMs, ttlMs: PROXY_HEALTH_TTL_MS };
+  }
+  return {
+    state: Number(pool?.last_test_ok) === 1 ? "ok" : "error",
+    stale: false,
+    testedAt,
+    ageMs,
+    ttlMs: PROXY_HEALTH_TTL_MS,
+  };
+}
+
 export async function testProxyPool(id) {
   const pool = getProxyPoolById(Number(id));
   if (!pool) throw new Error("Proxy tidak ditemukan.");
@@ -270,11 +300,13 @@ export function requireResolvedProxy(connection) {
  */
 export function listProxyPools() {
   const allConnections = getConnections();
+  const now = Date.now();
   return getProxyPools().map((p) => {
     const hasCred = Boolean(p[ROT_FIELD]);
     const copy = { ...p };
     delete copy[ROT_FIELD];
     const bound = allConnections.filter((c) => c.proxy_pool_id === p.id);
+    const health = getProxyHealth(p, now);
     return {
       ...copy,
       kind: copy.kind || "single",
@@ -286,6 +318,10 @@ export function listProxyPools() {
       exhaustedUntil: getProxyPoolExhaustedUntil(p.id) || null,
       exhaustedState: getProxyPoolExhaustedState(p.id),
       warpReadiness: getWarpPoolReadiness(p),
+      health,
+      healthState: health.state,
+      healthStale: health.stale,
+      healthStatus: health.state,
       accountCount: bound.length,
       boundAccounts: bound.map((c) => ({
         id: c.id,

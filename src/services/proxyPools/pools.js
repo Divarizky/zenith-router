@@ -134,7 +134,7 @@ const PROXY_TEST_URL = "http://www.gstatic.com/generate_204";
 // Hasil tes kesehatan manual tetap ditampilkan sebagai ok/error hanya selama
 // jendela ini. Setelah lewat TTL, hasil lama dianggap kedaluwarsa (stale)
 // dan tidak boleh lagi tampil seolah kondisi proxy saat ini.
-export const PROXY_HEALTH_TTL_MS = 60 * 60 * 1000;
+export const PROXY_HEALTH_TTL_MS = 15 * 60 * 1000;
 
 /**
  * Status kesehatan efektif sebuah pool pada `now`:

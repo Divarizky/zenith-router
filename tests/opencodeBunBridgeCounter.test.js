@@ -47,13 +47,17 @@ test("Bun bridge: require-proxy delivers via proxy only, never direct", { skip }
 });
 
 test("Bun bridge: NO_PROXY tidak boleh membuat require-proxy bocor direct", { skip }, () => {
+  // Transport default sekarang proxyFetch eksplisit (bukan Bun.fetch({ proxy })),
+  // jadi NO_PROXY tidak lagi membatalkan proxy: request tetap lewat proxy terpilih
+  // dan tidak pernah direct, sama seperti kontrak Node di opencodeNodeNoProxy.
   for (const noProxy of ["*", "127.0.0.1"]) {
     const out = runFixture({ NO_PROXY: noProxy });
-    for (const phase of ["success", "proxyDown"]) {
-      assert.equal(out[phase].status, 503, `NO_PROXY=${noProxy} ${phase}: ditolak lokal`);
-    }
-    assert.equal(out.success.target, 0, `NO_PROXY=${noProxy}: nol pengiriman ke target`);
+    assert.equal(out.success.status, 200, `NO_PROXY=${noProxy} success: lewat proxy eksplisit`);
+    assert.equal(out.success.target, 1, `NO_PROXY=${noProxy}: target menerima tepat satu pengiriman`);
+    assert.equal(out.success.proxy, 1, `NO_PROXY=${noProxy}: pengiriman lewat proxy lokal`);
     assert.equal(out.success.direct, 0, `NO_PROXY=${noProxy}: nol pengiriman direct`);
+    assert.equal(out.proxyDown.status, 502, `NO_PROXY=${noProxy} proxyDown: gagal tertutup`);
+    assert.equal(out.proxyDown.proxyDelta, 1, `NO_PROXY=${noProxy}: proxy dicoba`);
     assert.equal(out.proxyDown.targetDelta, 0);
     assert.equal(out.proxyDown.directDelta, 0);
   }

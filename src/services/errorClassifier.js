@@ -11,6 +11,8 @@ export const ERROR_CLASSES = Object.freeze({
   AUTH_ERROR: 'auth_error',
   ACCESS_DENIED: 'access_denied',
   RATE_LIMIT: 'rate_limit',
+  QUOTA_EXHAUSTED: 'quota_exhausted',
+  MODEL_UNAVAILABLE: 'model_unavailable',
   UPSTREAM_UNAVAILABLE: 'upstream_unavailable',
   CLIENT_ABORT: 'client_abort',
   STREAM_INTERRUPTED: 'stream_interrupted',
@@ -19,6 +21,8 @@ export const ERROR_CLASSES = Object.freeze({
 
 const NON_PENALIZING_ERROR_CLASSES = new Set([
   ERROR_CLASSES.RATE_LIMIT,
+  ERROR_CLASSES.QUOTA_EXHAUSTED,
+  ERROR_CLASSES.MODEL_UNAVAILABLE,
   ERROR_CLASSES.AUTH_ERROR,
   ERROR_CLASSES.ACCESS_DENIED,
   ERROR_CLASSES.CLIENT_ABORT,
@@ -101,7 +105,9 @@ function extractStatus(input, context) {
 
 function classifyByStatus(status) {
   if (status === 401) return ERROR_CLASSES.AUTH_ERROR;
+  if (status === 402) return ERROR_CLASSES.QUOTA_EXHAUSTED;
   if (status === 403) return ERROR_CLASSES.ACCESS_DENIED;
+  if (status === 404 || status === 410) return ERROR_CLASSES.MODEL_UNAVAILABLE;
   if (status === 429) return ERROR_CLASSES.RATE_LIMIT;
   if (status === 502 || status === 503 || status === 504) return ERROR_CLASSES.UPSTREAM_UNAVAILABLE;
   return null;
@@ -154,6 +160,18 @@ function classifyByCodeNameMessage(code, name, message) {
   }
   if (/client abort|client disconnect|aborted by client|aborted by user/i.test(msg)) {
     return ERROR_CLASSES.CLIENT_ABORT;
+  }
+  if (/FreeUsageLimitError|free usage limit|quota|resource_exhausted|insufficient_quota|usage limit/i.test(msg)) {
+    return ERROR_CLASSES.QUOTA_EXHAUSTED;
+  }
+  if (/rate[_\s-]?limit|too many requests/i.test(msg)) {
+    return ERROR_CLASSES.RATE_LIMIT;
+  }
+  if (/model[_\s-]?not[_\s-]?found|model[_\s-]?deprecated|deprecated[_\s-]?model|model[_\s-]?decommissioned|model[_\s-]?retired|model[_\s-]?does not exist/i.test(msg)) {
+    return ERROR_CLASSES.MODEL_UNAVAILABLE;
+  }
+  if (/access[_\s-]?denied|policy[_\s-]?(?:refus|violation)|forbidden/i.test(msg)) {
+    return ERROR_CLASSES.ACCESS_DENIED;
   }
 
   return null;

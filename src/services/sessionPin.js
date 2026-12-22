@@ -51,6 +51,7 @@ export function createSessionPinStore({
   now = () => Date.now(),
 } = {}) {
   const pins = new Map();
+  const lanePins = new Map();
   const ttl = () => (typeof ttlMs === "function" ? ttlMs() : ttlMs);
 
   function prune() {
@@ -58,6 +59,9 @@ export function createSessionPinStore({
     const limit = ttl();
     for (const [key, entry] of pins) {
       if (t - entry.lastUsed > limit) pins.delete(key);
+    }
+    for (const [key, entry] of lanePins) {
+      if (t - entry.lastUsed > limit) lanePins.delete(key);
     }
   }
 
@@ -102,12 +106,50 @@ export function createSessionPinStore({
       }
     },
 
+    /**
+     * Proxy lane pinned for this session (used when a noAuth provider rotates
+     * proxy pools per request). Stored separately from the account pin so both
+     * dimensions can coexist and a null connection id still pins its lane.
+     */
+    getLane(providerId, sessionKey, model = null, scope = PIN_SCOPE_CLIENT) {
+      if (!sessionKey) return null;
+      const key = pinKey(scope, providerId, sessionKey);
+      const entry = lanePins.get(key);
+      if (!entry) return null;
+      if (now() - entry.lastUsed > ttl()) {
+        lanePins.delete(key);
+        return null;
+      }
+      if (model && entry.model !== model) return null;
+      return entry.laneKey;
+    },
+
+    /** Record the proxy lane that just served this session. */
+    setLane(providerId, sessionKey, laneKey, model = null, scope = PIN_SCOPE_CLIENT) {
+      if (!sessionKey || laneKey === null || laneKey === undefined) return;
+      const key = pinKey(scope, providerId, sessionKey);
+      lanePins.delete(key);
+      lanePins.set(key, { laneKey, model, lastUsed: now() });
+      prune();
+      while (lanePins.size > maxSessions) lanePins.delete(lanePins.keys().next().value);
+    },
+
+    dropLane(providerId, sessionKey, scope = PIN_SCOPE_CLIENT) {
+      if (!sessionKey) return;
+      lanePins.delete(pinKey(scope, providerId, sessionKey));
+    },
+
     size() {
-      return pins.size;
+      return pins.size + lanePins.size;
+    },
+
+    laneSize() {
+      return lanePins.size;
     },
 
     clear() {
       pins.clear();
+      lanePins.clear();
     },
   };
 }

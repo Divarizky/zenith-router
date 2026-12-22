@@ -58,7 +58,42 @@ const ERROR_CLASS_ALIASES = new Map([
   ["timeout_error", ERROR_CLASSES.TIMEOUT],
   ["econnrefused", ERROR_CLASSES.TRANSPORT_REFUSED],
   ["econnreset", ERROR_CLASSES.TRANSPORT_RESET],
+  ["freeusagelimiterror", ERROR_CLASSES.QUOTA_EXHAUSTED],
+  ["free_usage_limit", ERROR_CLASSES.QUOTA_EXHAUSTED],
+  ["free_usage_limit_error", ERROR_CLASSES.QUOTA_EXHAUSTED],
+  ["quota_exhausted", ERROR_CLASSES.QUOTA_EXHAUSTED],
+  ["quota", ERROR_CLASSES.QUOTA_EXHAUSTED],
+  ["insufficient_quota", ERROR_CLASSES.QUOTA_EXHAUSTED],
+  ["http_402", ERROR_CLASSES.QUOTA_EXHAUSTED],
+  ["model_unavailable", ERROR_CLASSES.MODEL_UNAVAILABLE],
+  ["model_deprecated", ERROR_CLASSES.MODEL_UNAVAILABLE],
+  ["model_not_found", ERROR_CLASSES.MODEL_UNAVAILABLE],
+  ["model_retired", ERROR_CLASSES.MODEL_UNAVAILABLE],
+  ["deprecated", ERROR_CLASSES.MODEL_UNAVAILABLE],
+  ["decommissioned", ERROR_CLASSES.MODEL_UNAVAILABLE],
+  ["http_410", ERROR_CLASSES.MODEL_UNAVAILABLE],
+  ["policy_refused", ERROR_CLASSES.ACCESS_DENIED],
+  ["forbidden", ERROR_CLASSES.ACCESS_DENIED],
+  ["http_403", ERROR_CLASSES.ACCESS_DENIED],
 ]);
+
+/**
+ * Distinct provider health conditions exposed by the monitoring summary.
+ */
+export const PROVIDER_HEALTH_CONDITIONS = Object.freeze({
+  OK: "ok",
+  QUOTA_EXHAUSTED: "quota_exhausted",
+  MODEL_UNAVAILABLE: "model_unavailable",
+  POLICY_REFUSED: "policy_refused",
+  AUTH_ERROR: "auth_error",
+  STREAM_FAILURE: "stream_failure",
+  TRANSPORT_ERROR: "transport_error",
+  UPSTREAM_UNAVAILABLE: "upstream_unavailable",
+  CLIENT_ABORT: "client_abort",
+  UNKNOWN_ERROR: "unknown_error",
+});
+
+const ALL_HEALTH_CONDITIONS = Object.values(PROVIDER_HEALTH_CONDITIONS);
 
 function scrubText(value, maxLen = MAX_STRING_LENGTH) {
   if (value === null || value === undefined) return null;
@@ -142,8 +177,10 @@ function normalizeNodeState(value) {
 
 function classForStatus(status) {
   if (status === 429) return ERROR_CLASSES.RATE_LIMIT;
+  if (status === 402) return ERROR_CLASSES.QUOTA_EXHAUSTED;
   if (status === 401) return ERROR_CLASSES.AUTH_ERROR;
   if (status === 403) return ERROR_CLASSES.ACCESS_DENIED;
+  if (status === 404 || status === 410) return ERROR_CLASSES.MODEL_UNAVAILABLE;
   if (status === 502 || status === 503 || status === 504) {
     return ERROR_CLASSES.UPSTREAM_UNAVAILABLE;
   }
@@ -181,6 +218,9 @@ export function normalizeTraceRecord(input) {
     stream_completed: toNullableBoolean(input.stream_completed),
     error_class: scrubText(input.error_class),
     error_stage: scrubText(input.error_stage),
+    retry_after_ms: toNonNegativeNumber(
+      input.retry_after_ms !== undefined ? input.retry_after_ms : input.retryAfterMs,
+    ),
     ts: null,
     ts_ms: toTimestampMs(input.ts),
   };
@@ -354,6 +394,7 @@ export function classifyTraceOutcome(record) {
   const errorClass = resolveErrorClass(src);
 
   if (errorClass === ERROR_CLASSES.RATE_LIMIT) return "rate_limited";
+  if (errorClass === ERROR_CLASSES.QUOTA_EXHAUSTED) return "rate_limited";
   if (errorClass === ERROR_CLASSES.CLIENT_ABORT) return "client_abort";
   if (errorClass === ERROR_CLASSES.DNS_ERROR) return "dns_error";
   if (TRANSPORT_ERROR_CLASSES.has(errorClass)) return "transport_error";
@@ -410,6 +451,55 @@ function sortedCounts(counts) {
  * @param {unknown} records Array, iterable, single record, or JSONL string.
  * @returns {object} Metrics summary.
  */
+/**
+ * Classifies a trace record into a distinct provider health condition.
+ *
+ * Stream failures and transport/network errors are separate conditions, and
+ * quota/rate-limit exhaustion is separate from policy/access refusal.
+ *
+ * @param {object} record Trace record (raw or normalized).
+ * @returns {string} One of PROVIDER_HEALTH_CONDITIONS values.
+ */
+export function classifyHealthCondition(record) {
+  const src = record && typeof record === "object" ? record : {};
+  const errorClass = resolveErrorClass(src);
+
+  if (errorClass === ERROR_CLASSES.RATE_LIMIT || errorClass === ERROR_CLASSES.QUOTA_EXHAUSTED) {
+    return PROVIDER_HEALTH_CONDITIONS.QUOTA_EXHAUSTED;
+  }
+  if (errorClass === ERROR_CLASSES.MODEL_UNAVAILABLE) {
+    return PROVIDER_HEALTH_CONDITIONS.MODEL_UNAVAILABLE;
+  }
+  if (errorClass === ERROR_CLASSES.ACCESS_DENIED) {
+    return PROVIDER_HEALTH_CONDITIONS.POLICY_REFUSED;
+  }
+  if (errorClass === ERROR_CLASSES.AUTH_ERROR) {
+    return PROVIDER_HEALTH_CONDITIONS.AUTH_ERROR;
+  }
+  if (errorClass === ERROR_CLASSES.CLIENT_ABORT) {
+    return PROVIDER_HEALTH_CONDITIONS.CLIENT_ABORT;
+  }
+  if (errorClass === ERROR_CLASSES.STREAM_INTERRUPTED) {
+    return PROVIDER_HEALTH_CONDITIONS.STREAM_FAILURE;
+  }
+  if (TRANSPORT_ERROR_CLASSES.has(errorClass) || errorClass === ERROR_CLASSES.DNS_ERROR) {
+    return PROVIDER_HEALTH_CONDITIONS.TRANSPORT_ERROR;
+  }
+  if (errorClass === ERROR_CLASSES.UPSTREAM_UNAVAILABLE) {
+    return PROVIDER_HEALTH_CONDITIONS.UPSTREAM_UNAVAILABLE;
+  }
+  if (errorClass) return PROVIDER_HEALTH_CONDITIONS.UNKNOWN_ERROR;
+
+  const status = toHttpStatus(src.http_status);
+  if (status !== null && (status < 200 || status >= 300)) {
+    return PROVIDER_HEALTH_CONDITIONS.UNKNOWN_ERROR;
+  }
+  if (src.stream_completed === false && src.stream !== false) {
+    return PROVIDER_HEALTH_CONDITIONS.STREAM_FAILURE;
+  }
+  return PROVIDER_HEALTH_CONDITIONS.OK;
+}
+
 export function aggregateTraceMetrics(records) {
   const list = normalizeRecordList(records);
 
@@ -422,13 +512,21 @@ export function aggregateTraceMetrics(records) {
   let streamingRequests = 0;
   let completedStreams = 0;
   let errorCount = 0;
+  let modelUnavailableCount = 0;
+  let quotaExhaustedCount = 0;
+  let policyRefusedCount = 0;
+  let authErrorCount = 0;
+  let streamFailureCount = 0;
 
   const ttftSamples = [];
+  const connectSamples = [];
+  const durationSamples = [];
   const byClass = {};
   const byStage = {};
 
   for (const record of list) {
     const { outcome, errorClass } = diagnoseRecord(record);
+    const condition = classifyHealthCondition(record);
 
     if (outcome === "success") {
       successCount += 1;
@@ -442,16 +540,21 @@ export function aggregateTraceMetrics(records) {
     if (outcome === "transport_error") transportErrorCount += 1;
     if (outcome === "dns_error") dnsErrorCount += 1;
 
+    if (condition === PROVIDER_HEALTH_CONDITIONS.MODEL_UNAVAILABLE) modelUnavailableCount += 1;
+    if (condition === PROVIDER_HEALTH_CONDITIONS.QUOTA_EXHAUSTED) quotaExhaustedCount += 1;
+    if (condition === PROVIDER_HEALTH_CONDITIONS.POLICY_REFUSED) policyRefusedCount += 1;
+    if (condition === PROVIDER_HEALTH_CONDITIONS.AUTH_ERROR) authErrorCount += 1;
+    if (condition === PROVIDER_HEALTH_CONDITIONS.STREAM_FAILURE) streamFailureCount += 1;
+
     if (record.stream === true) {
       streamingRequests += 1;
       if (record.stream_completed === true) completedStreams += 1;
     }
 
-    if (
-      (outcome === "success" || outcome === "interrupted")
-      && record.ttft_ms !== null
-    ) {
-      ttftSamples.push(record.ttft_ms);
+    if (outcome === "success" || outcome === "interrupted") {
+      if (record.ttft_ms !== null) ttftSamples.push(record.ttft_ms);
+      if (record.connect_ms !== null) connectSamples.push(record.connect_ms);
+      if (record.duration_ms !== null) durationSamples.push(record.duration_ms);
     }
 
     if (outcome !== "success") {
@@ -462,6 +565,8 @@ export function aggregateTraceMetrics(records) {
   }
 
   ttftSamples.sort((a, b) => a - b);
+  connectSamples.sort((a, b) => a - b);
+  durationSamples.sort((a, b) => a - b);
 
   const inferenceAttempts = list.length - clientAbortCount;
   const streamCompletionRate = streamingRequests === 0
@@ -470,6 +575,18 @@ export function aggregateTraceMetrics(records) {
   const inferenceSuccessRate = inferenceAttempts <= 0
     ? 0
     : roundRate(successCount / inferenceAttempts);
+
+  const latency = {
+    connectP50Ms: percentile(connectSamples, 50),
+    connectP95Ms: percentile(connectSamples, 95),
+    connectSamples: connectSamples.length,
+    ttftP50Ms: percentile(ttftSamples, 50),
+    ttftP95Ms: percentile(ttftSamples, 95),
+    ttftSamples: ttftSamples.length,
+    durationP50Ms: percentile(durationSamples, 50),
+    durationP95Ms: percentile(durationSamples, 95),
+    durationSamples: durationSamples.length,
+  };
 
   return {
     totalRequests: list.length,
@@ -480,15 +597,180 @@ export function aggregateTraceMetrics(records) {
     transportErrorCount,
     dnsErrorCount,
     errorCount,
+    modelUnavailableCount,
+    quotaExhaustedCount,
+    policyRefusedCount,
+    authErrorCount,
+    streamFailureCount,
     streamingRequests,
     streamCompletionRate,
     inferenceSuccessRate,
     ttftP50Ms: percentile(ttftSamples, 50),
     ttftP95Ms: percentile(ttftSamples, 95),
+    connectP50Ms: latency.connectP50Ms,
+    connectP95Ms: latency.connectP95Ms,
+    durationP50Ms: latency.durationP50Ms,
+    durationP95Ms: latency.durationP95Ms,
+    latency,
+    streams: {
+      requests: streamingRequests,
+      completed: completedStreams,
+      incomplete: Math.max(0, streamingRequests - completedStreams),
+      completionRate: streamCompletionRate,
+      failureCount: streamFailureCount,
+    },
     errorBreakdown: {
       byClass: sortedCounts(byClass),
       byStage: sortedCounts(byStage),
     },
+  };
+}
+
+function latencySummary(connectSamples, ttftSamples, durationSamples) {
+  const sortedConnect = [...connectSamples].sort((a, b) => a - b);
+  const sortedTtft = [...ttftSamples].sort((a, b) => a - b);
+  const sortedDuration = [...durationSamples].sort((a, b) => a - b);
+  return {
+    connect: {
+      p50Ms: percentile(sortedConnect, 50),
+      p95Ms: percentile(sortedConnect, 95),
+      samples: sortedConnect.length,
+    },
+    ttft: {
+      p50Ms: percentile(sortedTtft, 50),
+      p95Ms: percentile(sortedTtft, 95),
+      samples: sortedTtft.length,
+    },
+    duration: {
+      p50Ms: percentile(sortedDuration, 50),
+      p95Ms: percentile(sortedDuration, 95),
+      samples: sortedDuration.length,
+    },
+  };
+}
+
+function summarizeHealthBucket(list) {
+  const conditions = Object.fromEntries(ALL_HEALTH_CONDITIONS.map((c) => [c, 0]));
+  let successCount = 0;
+  let failureCount = 0;
+  let clientAbortCount = 0;
+  let rateLimitedCount = 0;
+  let quotaClassCount = 0;
+  let retryAfterHints = 0;
+  let maxRetryAfterMs = null;
+  let streamRequests = 0;
+  let streamCompleted = 0;
+  let streamFailureCount = 0;
+  const connectSamples = [];
+  const ttftSamples = [];
+  const durationSamples = [];
+
+  for (const record of list) {
+    const condition = classifyHealthCondition(record);
+    conditions[condition] += 1;
+
+    if (condition === PROVIDER_HEALTH_CONDITIONS.OK) successCount += 1;
+    else if (condition === PROVIDER_HEALTH_CONDITIONS.CLIENT_ABORT) clientAbortCount += 1;
+    else failureCount += 1;
+
+    if (condition === PROVIDER_HEALTH_CONDITIONS.QUOTA_EXHAUSTED) {
+      const cls = resolveErrorClass(record);
+      if (cls === ERROR_CLASSES.QUOTA_EXHAUSTED) quotaClassCount += 1;
+      else rateLimitedCount += 1;
+      if (typeof record.retry_after_ms === "number" && Number.isFinite(record.retry_after_ms)) {
+        retryAfterHints += 1;
+        maxRetryAfterMs = maxRetryAfterMs === null
+          ? record.retry_after_ms
+          : Math.max(maxRetryAfterMs, record.retry_after_ms);
+      }
+    }
+
+    const incompleteStream = record.stream === true && record.stream_completed !== true;
+    if (condition === PROVIDER_HEALTH_CONDITIONS.STREAM_FAILURE || incompleteStream) {
+      streamFailureCount += 1;
+    }
+
+    if (record.stream === true) {
+      streamRequests += 1;
+      if (record.stream_completed === true) streamCompleted += 1;
+    }
+
+    if (condition === PROVIDER_HEALTH_CONDITIONS.OK || condition === PROVIDER_HEALTH_CONDITIONS.STREAM_FAILURE) {
+      if (record.connect_ms !== null) connectSamples.push(record.connect_ms);
+      if (record.ttft_ms !== null) ttftSamples.push(record.ttft_ms);
+      if (record.duration_ms !== null) durationSamples.push(record.duration_ms);
+    }
+  }
+
+  return {
+    conditions,
+    totals: {
+      requests: list.length,
+      successCount,
+      failureCount,
+      clientAbortCount,
+      modelUnavailableCount: conditions[PROVIDER_HEALTH_CONDITIONS.MODEL_UNAVAILABLE],
+      quotaExhaustedCount: conditions[PROVIDER_HEALTH_CONDITIONS.QUOTA_EXHAUSTED],
+      policyRefusedCount: conditions[PROVIDER_HEALTH_CONDITIONS.POLICY_REFUSED],
+      authErrorCount: conditions[PROVIDER_HEALTH_CONDITIONS.AUTH_ERROR],
+      streamFailureCount,
+      transportErrorCount: conditions[PROVIDER_HEALTH_CONDITIONS.TRANSPORT_ERROR],
+      upstreamUnavailableCount: conditions[PROVIDER_HEALTH_CONDITIONS.UPSTREAM_UNAVAILABLE],
+      unknownErrorCount: conditions[PROVIDER_HEALTH_CONDITIONS.UNKNOWN_ERROR],
+      retryAfterPresentCount: retryAfterHints,
+      maxRetryAfterMs,
+    },
+    quota: {
+      exhaustedCount: conditions[PROVIDER_HEALTH_CONDITIONS.QUOTA_EXHAUSTED],
+      rateLimited429Count: rateLimitedCount,
+      quotaClassCount,
+      policyRefusedCount: conditions[PROVIDER_HEALTH_CONDITIONS.POLICY_REFUSED],
+      retryAfterPresentCount: retryAfterHints,
+      maxRetryAfterMs,
+    },
+    modelAvailability: {
+      unavailableCount: conditions[PROVIDER_HEALTH_CONDITIONS.MODEL_UNAVAILABLE],
+    },
+    streams: {
+      requests: streamRequests,
+      completed: streamCompleted,
+      incomplete: Math.max(0, streamRequests - streamCompleted),
+      completionRate: streamRequests === 0 ? 0 : roundRate(streamCompleted / streamRequests),
+      failureCount: streamFailureCount,
+    },
+    latency: latencySummary(connectSamples, ttftSamples, durationSamples),
+  };
+}
+
+/**
+ * Builds a structured, secret-free provider health summary from trace records.
+ *
+ * Conditions separate model unavailability, quota/rate-limit exhaustion,
+ * policy refusal, auth errors, stream failures, and transport errors. Only
+ * allowlisted trace fields are read; raw error text and secrets never appear.
+ *
+ * @param {unknown} records Array, iterable, single record, or JSONL string.
+ * @returns {object} Health summary with totals, quota, streams, latency, and per-provider buckets.
+ */
+export function buildProviderHealthSummary(records) {
+  const list = normalizeRecordList(records);
+  const overall = summarizeHealthBucket(list);
+
+  const providerGroups = new Map();
+  for (const record of list) {
+    const label = (record.provider || "unknown").toLowerCase();
+    if (!providerGroups.has(label)) providerGroups.set(label, []);
+    providerGroups.get(label).push(record);
+  }
+
+  const byProvider = {};
+  for (const label of [...providerGroups.keys()].sort((a, b) => a.localeCompare(b))) {
+    byProvider[label] = summarizeHealthBucket(providerGroups.get(label));
+  }
+
+  return {
+    ...overall,
+    byProvider,
   };
 }
 
@@ -647,6 +929,7 @@ export function buildWarpMonitoringViewModel(input = {}) {
   const normalizedFilters = normalizeFilters(filters);
   const matchedRecords = filterTraceRecords(traces, normalizedFilters);
   const opencode = aggregateTraceMetrics(matchedRecords);
+  const providerHealth = buildProviderHealthSummary(matchedRecords);
   const { pool, nodes } = normalizeWarpSnapshot(snapshot, { staleAfterSeconds });
   const recentEvents = buildRecentEvents(matchedRecords, recentEventLimit);
 
@@ -659,6 +942,7 @@ export function buildWarpMonitoringViewModel(input = {}) {
     pool,
     nodes,
     opencode,
+    providerHealth,
     recentEvents,
   };
 }

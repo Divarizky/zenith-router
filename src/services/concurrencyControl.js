@@ -14,6 +14,7 @@ export const CONCURRENCY_ERROR_CODES = Object.freeze({
   QUEUE_TIMEOUT: 'queue_timeout',
   COOLDOWN: 'cooldown',
   RETRY_BUDGET_EXCEEDED: 'retry_budget_exceeded',
+  DEADLINE_EXCEEDED: 'deadline_exceeded',
   ABORTED: 'aborted',
   INVALID_ARGUMENT: 'invalid_argument',
 });
@@ -162,6 +163,37 @@ function extractHeader(headers, name) {
     if (String(key).toLowerCase() === lower) return value;
   }
   return undefined;
+}
+
+function retryDelayFromError(error) {
+  if (!error || typeof error !== 'object') return null;
+  for (const candidate of [error.retryAfterMs, error.retry_after_ms, error.response?.retryAfterMs]) {
+    if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0) {
+      return Math.round(candidate);
+    }
+  }
+  const rawCandidates = [
+    error.retryAfter,
+    error.retry_after,
+    error.response?.retryAfter,
+    extractHeader(error.headers, 'retry-after'),
+    extractHeader(error.response?.headers, 'retry-after'),
+    extractHeader(error.cause?.headers, 'retry-after'),
+  ];
+  for (const raw of rawCandidates) {
+    if (raw === undefined || raw === null) continue;
+    const parsed = parseRetryAfterMs(raw);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+}
+
+function deadlineError(provider, deadlineAt) {
+  return new ConcurrencyControlError(
+    CONCURRENCY_ERROR_CODES.DEADLINE_EXCEEDED,
+    `Retry deadline exceeded for provider "${provider}"`,
+    { provider, deadlineAt },
+  );
 }
 
 /**
@@ -596,7 +628,31 @@ export class ConcurrencyControl {
     }
     const lease = await this.acquire(provider, options);
     try {
-      return await task({ provider: lease.provider, signal: lease.signal, lease });
+      const work = Promise.resolve().then(() =>
+        task({ provider: lease.provider, signal: lease.signal, lease }),
+      );
+      if (!lease.signal) return await work;
+      return await new Promise((resolve, reject) => {
+        const onAbort = () => {
+          lease.signal.removeEventListener('abort', onAbort);
+          reject(lease.signal.reason ?? abortError(lease.provider, lease.signal));
+        };
+        if (lease.signal.aborted) {
+          onAbort();
+          return;
+        }
+        lease.signal.addEventListener('abort', onAbort, { once: true });
+        work.then(
+          (value) => {
+            lease.signal.removeEventListener('abort', onAbort);
+            resolve(value);
+          },
+          (error) => {
+            lease.signal.removeEventListener('abort', onAbort);
+            reject(error);
+          },
+        );
+      });
     } finally {
       lease.release();
     }
@@ -793,41 +849,146 @@ export class ConcurrencyControl {
       );
     }
     const signal = options.signal;
+    const timeoutInput = options.timeoutMs ?? options.deadlineMs ?? options.maxElapsedMs;
+    let deadlineAt = null;
+    if (typeof options.deadlineAt === 'number' && Number.isFinite(options.deadlineAt)) {
+      deadlineAt = options.deadlineAt;
+    } else if (timeoutInput !== undefined) {
+      assertNonNegativeFinite(timeoutInput, 'timeoutMs');
+      deadlineAt = this._now() + timeoutInput;
+    }
+
+    const retryController = new AbortController();
+    let lastError = null;
+    let deadlineTimer = null;
+    const triggerDeadline = () => {
+      if (retryController.signal.aborted || !retryController.signal) return;
+      retryController.abort(deadlineError(id, deadlineAt));
+    };
+    if (signal) {
+      if (signal.aborted) {
+        retryController.abort(signal.reason ?? defaultAbortReason());
+      } else {
+        const onParentAbort = () => retryController.abort(signal.reason ?? defaultAbortReason());
+        signal.addEventListener('abort', onParentAbort, { once: true });
+        retryController._removeParentAbort = () => signal.removeEventListener('abort', onParentAbort);
+      }
+    }
+    if (deadlineAt !== null) {
+      const remainingMs = Math.max(0, deadlineAt - this._now());
+      deadlineTimer = setTimeout(triggerDeadline, remainingMs);
+    }
+    const effectiveSignal = retryController.signal;
+    const cleanup = () => {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
+      retryController._removeParentAbort?.();
+    };
+
+    const timeoutErrorFor = (cause) => {
+      const reason = effectiveSignal.reason;
+      const error =
+        reason instanceof ConcurrencyControlError && reason.code === CONCURRENCY_ERROR_CODES.DEADLINE_EXCEEDED
+          ? reason
+          : deadlineError(id, deadlineAt);
+      if (cause !== undefined && !error.cause) error.cause = cause;
+      return error;
+    };
+
     const shouldRetry =
       typeof options.shouldRetry === 'function'
         ? options.shouldRetry
         : (error) =>
-            !(error instanceof ConcurrencyControlError) && !signal?.aborted;
+            !(error instanceof ConcurrencyControlError) && !effectiveSignal?.aborted;
 
     let attempt = 0;
-    while (true) {
-      attempt++;
-      try {
-        return await this.run(
-          id,
-          (context) => task({ ...context, attempt }),
-          { signal, queueTimeoutMs: options.queueTimeoutMs },
-        );
-      } catch (error) {
-        if (attempt >= maxAttempts || signal?.aborted || !shouldRetry(error, attempt)) {
-          throw error;
-        }
-        const delayInput =
-          typeof options.retryDelayMs === 'function'
-            ? options.retryDelayMs(error, attempt)
-            : (options.retryDelayMs ?? 0);
-        assertNonNegativeFinite(delayInput, 'retryDelayMs');
-        if (delayInput > 0) await abortableDelay(delayInput, signal, id);
-        if (signal?.aborted) throw abortError(id, signal);
-        try {
-          this.consumeRetry(id);
-        } catch (budgetError) {
-          if (budgetError instanceof ConcurrencyControlError) {
-            budgetError.cause = error;
+    try {
+      while (true) {
+        if (effectiveSignal.aborted) {
+          const reason = effectiveSignal.reason;
+          if (reason instanceof ConcurrencyControlError && reason.code === CONCURRENCY_ERROR_CODES.DEADLINE_EXCEEDED) {
+            if (lastError !== null && !reason.cause) reason.cause = lastError;
+            throw reason;
           }
-          throw budgetError;
+          throw reason instanceof Error ? reason : abortError(id, effectiveSignal);
+        }
+        if (deadlineAt !== null) {
+          const remainingMs = deadlineAt - this._now();
+          if (remainingMs <= 0) {
+            throw timeoutErrorFor(lastError ?? undefined);
+          }
+        }
+        attempt++;
+        let queueTimeoutMs = options.queueTimeoutMs;
+        if (deadlineAt !== null) {
+          const remainingMs = Math.max(0, deadlineAt - this._now());
+          queueTimeoutMs =
+            queueTimeoutMs === undefined
+              ? remainingMs
+              : Math.min(queueTimeoutMs, remainingMs);
+        }
+        try {
+          return await this.run(
+            id,
+            (context) => task({ ...context, attempt }),
+            { signal: effectiveSignal, queueTimeoutMs },
+          );
+        } catch (error) {
+          lastError = error;
+          if (effectiveSignal.aborted) {
+            const reason = effectiveSignal.reason;
+            if (reason instanceof ConcurrencyControlError && reason.code === CONCURRENCY_ERROR_CODES.DEADLINE_EXCEEDED) {
+              throw timeoutErrorFor(error);
+            }
+            throw reason instanceof Error ? reason : error;
+          }
+          if (attempt >= maxAttempts || !shouldRetry(error, attempt)) {
+            throw error;
+          }
+          const requestedDelay =
+            typeof options.retryDelayMs === 'function'
+              ? options.retryDelayMs(error, attempt)
+              : (options.retryDelayMs ?? 0);
+          assertNonNegativeFinite(requestedDelay, 'retryDelayMs');
+          const hintedDelay = retryDelayFromError(error);
+          const delayInput = hintedDelay !== null ? Math.max(requestedDelay, hintedDelay) : requestedDelay;
+          if (deadlineAt !== null) {
+            const remainingMs = deadlineAt - this._now();
+            if (remainingMs <= 0 || delayInput >= remainingMs) {
+              throw timeoutErrorFor(error);
+            }
+          }
+          if (delayInput > 0) {
+            try {
+              await abortableDelay(delayInput, effectiveSignal, id);
+            } catch (delayError) {
+              if (effectiveSignal.aborted) {
+                const reason = effectiveSignal.reason;
+                if (reason instanceof ConcurrencyControlError && reason.code === CONCURRENCY_ERROR_CODES.DEADLINE_EXCEEDED) {
+                  throw timeoutErrorFor(error);
+                }
+              }
+              throw delayError;
+            }
+          }
+          if (effectiveSignal.aborted) {
+            const reason = effectiveSignal.reason;
+            if (reason instanceof ConcurrencyControlError && reason.code === CONCURRENCY_ERROR_CODES.DEADLINE_EXCEEDED) {
+              throw timeoutErrorFor(error);
+            }
+            throw abortError(id, effectiveSignal);
+          }
+          try {
+            this.consumeRetry(id);
+          } catch (budgetError) {
+            if (budgetError instanceof ConcurrencyControlError) {
+              budgetError.cause = error;
+            }
+            throw budgetError;
+          }
         }
       }
+    } finally {
+      cleanup();
     }
   }
 

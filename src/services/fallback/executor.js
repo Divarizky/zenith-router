@@ -110,12 +110,19 @@ function abortableSleep(ms, signal) {
 /** Penghitung kiriman bersama; `spend` mencatat, `remaining` menyisakan kuota. */
 export function createDispatchBudget(limit, deadlineAt = Date.now() + REQUEST_DEADLINE_MS) {
   let used = 0;
+  let maxDispatches = limit;
   return {
-    limit,
+    get limit() { return maxDispatches; },
     deadlineAt,
     spend() { used++; return used; },
-    remaining() { return Math.max(0, limit - used); },
+    remaining() { return Math.max(0, maxDispatches - used); },
     remainingTimeMs(now = Date.now()) { return Math.max(0, deadlineAt - now); },
+    raiseLimit(nextLimit) {
+      if (typeof nextLimit === "number" && Number.isFinite(nextLimit) && nextLimit > maxDispatches) {
+        maxDispatches = nextLimit;
+      }
+      return maxDispatches;
+    },
     get used() { return used; },
   };
 }
@@ -126,6 +133,34 @@ function dispatchDeadlineResponse() {
     type: "timeout_error",
     code: "gateway_timeout",
   } }), { status: 504, headers: { "Content-Type": "application/json" } });
+}
+
+function clientAbortedResponse() {
+  return new Response(JSON.stringify({ error: {
+    message: "Client closed the request before upstream responded",
+    type: "client_closed",
+    code: "client_closed_request",
+  } }), { status: 499, headers: { "Content-Type": "application/json" } });
+}
+
+const POLICY_REFUSAL_RE = /policy|restricted|not\s+(?:allowed|permitted)|forbidden|blocked|tier_not_allowed|labs_not_enabled|subscription\s+tier|not\s+in\s+your\s+tier|content.?filter|safety/i;
+const QUOTA_REFUSAL_RE = /quota|usage\s+limit|limit\s+reached|insufficient\s+(?:quota|credit|balance|funds)|out\s+of\s+credit|credit[s]?\s+exhausted|balance\s+too\s+low|billing/i;
+
+function isPolicyOrQuotaRefusal(res, errText) {
+  if (res.status === 402) return true;
+  if (res.status === 403) return POLICY_REFUSAL_RE.test(errText || "");
+  if (res.status === 429) return QUOTA_REFUSAL_RE.test(errText || "");
+  return false;
+}
+
+async function pauseForJitter(signal) {
+  if (signal?.aborted) return false;
+  try {
+    await applyReactiveJitter(signal);
+    return !signal?.aborted;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -150,6 +185,7 @@ export async function executeWithFallback({
   adaptiveThinking = false,
   requestId = null,
   noFailover = false,
+  dispatchBudget: providedDispatchBudget = null,
   requireProxyChain = false,
   onStatus = null,
   warpRotateWaitMs = OPENCODE_WARP_ROTATE_WAIT_MS,
@@ -270,7 +306,8 @@ export async function executeWithFallback({
     provider.id === "opencode" && rotationEntries.length > 0
       ? Math.max(MAX_REQUEST_DISPATCHES, rotationEntries.length * 2 + 4)
       : MAX_REQUEST_DISPATCHES;
-  const dispatchBudget = createDispatchBudget(initialBudgetLimit);
+  const dispatchBudget = providedDispatchBudget ?? createDispatchBudget(initialBudgetLimit);
+  dispatchBudget.raiseLimit?.(initialBudgetLimit);
   let hasDoneWarpWait = false;
 
   for (let pass = 0; pass < 2; pass++) {
@@ -293,6 +330,9 @@ export async function executeWithFallback({
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     attemptsInPass = attempt;
+    if (signal?.aborted) {
+      return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
+    }
     if (dispatchBudget.remaining() <= 0 || dispatchBudget.remainingTimeMs() <= 0) {
       lastFailureResponse = dispatchDeadlineResponse();
       captureLine(`[DISPATCH] request_id=${attemptId} provider=${provider.id} budget_or_deadline=exhausted; berhenti`);
@@ -325,6 +365,9 @@ export async function executeWithFallback({
       } catch (err) {
         console.error(`[zenith] Proactive refresh error for ${connection.id}:`, err.message);
       }
+      if (signal?.aborted) {
+        return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
+      }
     }
 
     const proxyEntry = currentEntries.length > 0 ? currentEntries[attempt - 1] ?? null : null;
@@ -346,6 +389,9 @@ export async function executeWithFallback({
         continue;
       }
       connection = profile.connection;
+      if (signal?.aborted) {
+        return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
+      }
     }
 
     const headers = { ...baseHeaders };
@@ -361,11 +407,19 @@ export async function executeWithFallback({
       releaseSlot = await acquireAccountSlot(connection, signal, { purpose });
     } catch (err) {
       if (signal?.aborted) {
-        throw err;
+        return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
       }
       lastFailureResponse = accountBusyResponse(targetFormat, connection);
       captureLine(`[TRAFFIC] request_id=${attemptId} provider=${provider.id} account="${connection.name || connection.id}" ${err.message}`);
       continue;
+    }
+    if (signal?.aborted) {
+      if (releaseSlot) releaseSlot();
+      return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
+    }
+    if (dispatchBudget.remaining() <= 0 || dispatchBudget.remainingTimeMs() <= 0) {
+      if (releaseSlot) releaseSlot();
+      return { ok: false, response: lastFailureResponse || dispatchDeadlineResponse() };
     }
 
     let res;
@@ -491,6 +545,10 @@ export async function executeWithFallback({
           { status: denial.status, headers: { "Content-Type": "application/json" } }
         );
       }
+      if (provider.id !== "opencode" && currentEntries.length > 0) {
+        // Do not use a different egress node to retry a model/tier refusal.
+        return { ok: false, response: lastFailureResponse };
+      }
       continue;
     }
 
@@ -516,9 +574,13 @@ export async function executeWithFallback({
 
       // Contention on another serialised provider: the slot was released above,
       // so re-acquiring it applies the throttle gap and the turn is retried on
-      // the same account. No lock, no park, no strike.
+      // the same account. No lock, no park, no strike. An explicit Retry-After
+      // from upstream is authoritative: wait for it instead of retrying early.
       if (connection.id && isSoftRateLimitResponse(provider, res)) {
-        if (softRateLimitRetries < MAX_SOFT_RATE_LIMIT_RETRIES) {
+        const softHint = extractRetryHint(res, errText);
+        if (softHint && softHint.ms > 0) {
+          applyRateLimitCooldown(connection, provider, res, errText, modelId, softHint.ms);
+        } else if (softRateLimitRetries < MAX_SOFT_RATE_LIMIT_RETRIES) {
           softRateLimitRetries++;
           captureLine(
             `[RETRY] request_id=${attemptId} provider=${provider.id} account="${connection.name || connection.id}" soft 429 upstream, mengulang ke akun yang sama setelah jeda throttle`
@@ -540,20 +602,30 @@ export async function executeWithFallback({
           if (provider.id === "opencode" && errText.includes("FreeUsageLimit")) warpSignalTriggered = true;
         }
       }
-      dispatchProxyFailureSignal(proxyEntry, {
-        model: modelId || targetModel,
-        status: res.status,
-        reason: errText,
-        retryAfterMs: parseRetryAfterMs(res.headers?.get?.("retry-after")),
-      });
+      const refusal = isPolicyOrQuotaRefusal(res, errText);
+      if (!(refusal && provider.id !== "opencode")) {
+        dispatchProxyFailureSignal(proxyEntry, {
+          model: modelId || targetModel,
+          status: res.status,
+          reason: errText,
+          retryAfterMs: parseRetryAfterMs(res.headers?.get?.("retry-after")),
+        });
+      }
       if (!isTransportFailure(res, errText)) {
         const skipVirtual = !connection?.id && currentEntries.length > 0 && attempt < maxAttempts;
         if (!skipVirtual && parkThresholdReached(connection, { modelId, requestId: attemptId })) {
           applyRateLimitCooldown(connection, provider, res, errText, modelId, 60000 * attempt);
         }
       }
+      if (refusal && provider.id !== "opencode" && currentEntries.length > 0) {
+        // A policy/quota refusal is not a broken egress path. Keep the result
+        // and never rotate proxies to evade the restriction.
+        return { ok: false, response: lastFailureResponse };
+      }
       emitRotationStatus(attempt, proxyEntry, res.status);
-      await applyReactiveJitter(signal);
+      if (!(await pauseForJitter(signal))) {
+        return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
+      }
       continue;
     }
 
@@ -561,6 +633,9 @@ export async function executeWithFallback({
     if ((res.status === 401 || res.status === 403) && canRefresh(connection)) {
       try {
         const refreshed = await refreshOAuthToken(connection, { force: true });
+        if (signal?.aborted) {
+          return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
+        }
         if (!refreshed) {
           if (connection.id && parkThresholdReached(connection, { requestId: attemptId })) {
             setConnectionCooldown(connection.id, Date.now() + ACCOUNT_PARK_MS);
@@ -592,9 +667,13 @@ export async function executeWithFallback({
         try {
           releaseSlot = await acquireAccountSlot(connection, signal, { purpose });
         } catch (err) {
-          if (signal?.aborted) return { ok: false, response: lastFailureResponse };
+          if (signal?.aborted) return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
           lastFailureResponse = accountBusyResponse(targetFormat, connection);
           continue;
+        }
+        if (signal?.aborted) {
+          if (releaseSlot) releaseSlot();
+          return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
         }
 
         if (dispatchBudget.remaining() <= 0 || dispatchBudget.remainingTimeMs() <= 0) {
@@ -651,17 +730,28 @@ export async function executeWithFallback({
         });
         lastFailureResponse = buildErrorResponse(res, retryErrText, targetFormat, { provider, model: targetModel });
         if (res.status === 429 || res.status >= 500) {
-          if (signal?.aborted) return { ok: false, response: lastFailureResponse };
+          if (signal?.aborted) return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
+          const refusal = isPolicyOrQuotaRefusal(res, retryErrText);
           if (isNousFairShareRateLimit(provider, res, retryErrText)) {
             applyRateLimitCooldown(connection, provider, res, retryErrText, modelId, 60000);
-          } else if (!isSoftRateLimitResponse(provider, res) && !isTransportFailure(res, retryErrText)) {
+          } else if (isSoftRateLimitResponse(provider, res)) {
+            const softHint = extractRetryHint(res, retryErrText);
+            if (softHint && softHint.ms > 0) {
+              applyRateLimitCooldown(connection, provider, res, retryErrText, modelId, softHint.ms);
+            }
+          } else if (!isTransportFailure(res, retryErrText)) {
             // Same rule as the main branch: a soft 429 is contention, so it never
             // locks the account and never counts as a park strike.
             if (parkThresholdReached(connection, { modelId, requestId: attemptId })) {
               applyRateLimitCooldown(connection, provider, res, retryErrText, modelId, 60000);
             }
           }
-          await applyReactiveJitter(signal);
+          if (refusal && provider.id !== "opencode" && currentEntries.length > 0) {
+            return { ok: false, response: lastFailureResponse };
+          }
+          if (!(await pauseForJitter(signal))) {
+            return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
+          }
           continue;
         }
         if (res.status === 401 || res.status === 402 || res.status === 403) {
@@ -673,7 +763,7 @@ export async function executeWithFallback({
         return { ok: false, response: lastFailureResponse };
       } catch (err) {
         if (releaseSlot) releaseSlot();
-        if (signal?.aborted) return { ok: false, response: lastFailureResponse };
+        if (signal?.aborted) return { ok: false, response: lastFailureResponse || clientAbortedResponse() };
         console.error(`[zenith] Reactive refresh error for ${connection.id}:`, err.message);
         if (connection.id && parkThresholdReached(connection, { requestId: attemptId })) {
           setConnectionCooldown(connection.id, Date.now() + ACCOUNT_PARK_MS);
@@ -691,9 +781,16 @@ export async function executeWithFallback({
         // explicitly authorized fallback provider.
         return { ok: false, response: lastFailureResponse };
       }
+      const refusal = isPolicyOrQuotaRefusal(res, errText);
+      if (provider.id !== "opencode" && !refusal && res.status === 403 && proxyEntry?.rotate_url) {
+        notifyProxyRotate(proxyEntry, { status: res.status, reason: errText.slice(0, 120) }).catch(() => {});
+      }
       if (proxyEntry && extractWarpNode(proxyEntry) !== null) warpPoolsTried += 1;
       if (connection.id && parkThresholdReached(connection, { requestId: attemptId })) {
         setConnectionCooldown(connection.id, Date.now() + ACCOUNT_PARK_MS);
+      }
+      if (refusal && provider.id !== "opencode" && currentEntries.length > 0) {
+        return { ok: false, response: lastFailureResponse };
       }
       if (attempt < maxAttempts) {
         emitRotationStatus(attempt, proxyEntry, res.status);

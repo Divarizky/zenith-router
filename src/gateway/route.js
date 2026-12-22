@@ -1,7 +1,11 @@
 import { resolveModel, memberCapabilities, buildSyncedCapabilitiesLookup } from "../providers/index.js";
 import { getActiveComboByName } from "../services/combos.js";
 import { captureLine } from "../services/logger.js";
-import { executeWithFallback } from "../services/fallback.js";
+import {
+  MAX_REQUEST_DISPATCHES,
+  createDispatchBudget,
+  executeWithFallback,
+} from "../services/fallback.js";
 import { getOpencodeEgressPolicy } from "../services/proxyPools.js";
 import { readErrorText } from "../utils/errorBody.js";
 import { extractRetryHint } from "../services/fallback/retryHints.js";
@@ -234,6 +238,7 @@ async function runPreparedMember(prepared, provider, targetModel, endpoint) {
     adaptiveThinking,
     requestId: endpoint.requestId,
     noFailover: Boolean(endpoint.noFailover),
+    dispatchBudget: endpoint.dispatchBudget || null,
     onStatus: endpoint.onStatus || null,
     ...(endpoint.warpRotateWaitMs !== undefined ? { warpRotateWaitMs: endpoint.warpRotateWaitMs } : {}),
   });
@@ -477,6 +482,9 @@ export async function routeRequest({ model, noFailover = false, ...endpoint }) {
     endpoint.requestId = `route-${routeRequestSeq}`;
   }
   endpoint.noFailover = noFailover;
+  // One client request has one dispatch/time budget, shared by account
+  // failover, combo members, transport retries, and the default fallback.
+  endpoint.dispatchBudget = endpoint.dispatchBudget || createDispatchBudget(MAX_REQUEST_DISPATCHES);
   const target = resolveTarget(model);
 
   if (!target) return { notFound: true };

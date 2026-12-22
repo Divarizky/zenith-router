@@ -907,23 +907,20 @@ function evaluateV1Readiness(snapshot, pool, lane, now) {
     : node.healthAgeSeconds + snapshotAgeSeconds;
   const healthAgeOk = effectiveHealthAge !== null
     && effectiveHealthAge <= WARP_NODES_MAX_HEALTH_AGE_SECONDS;
-  const providerAgeOk = node.providerAgeSeconds === null
-    || node.providerAgeSeconds + snapshotAgeSeconds <= WARP_NODES_MAX_HEALTH_AGE_SECONDS;
   const stateHealthy = HEALTHY_STATES.has(node.state);
   const transportHealthy = HEALTHY_STATES.has(node.transportState);
-  const providerOk = node.providerState === "" || HEALTHY_STATES.has(node.providerState);
   const routeAllowed = node.routeStateValid === true && node.routeState !== "drain";
   const mediaOk = node.dnsOk !== false && node.httpsOk !== false;
+  // provider_state and provider_age_seconds are observational only and must
+  // never remove a healthy transport node from routing eligibility.
   const eligible = Boolean(
     stateHealthy
     && transportHealthy
-    && providerOk
     && routeAllowed
     && node.sessionsValid === true
     && sessionsFresh
     && node.activeSessions !== null
     && healthAgeOk
-    && providerAgeOk
     && mediaOk
   );
 
@@ -934,10 +931,8 @@ function evaluateV1Readiness(snapshot, pool, lane, now) {
     || !node.routeStateValid
     || !stateHealthy
     || !transportHealthy
-    || !providerOk
     || !mediaOk
     || (effectiveHealthAge !== null && !healthAgeOk)
-    || !providerAgeOk
   ) {
     state = "degraded";
   }
@@ -951,13 +946,13 @@ function evaluateV1Readiness(snapshot, pool, lane, now) {
     } else if (!node.routeStateValid) {
       lastError = "route_state unverified";
       reason = "route_unverified";
-    } else if (!stateHealthy || !transportHealthy || !providerOk) {
+    } else if (!stateHealthy || !transportHealthy) {
       lastError = "node unhealthy";
       reason = "node_unhealthy";
     } else if (!mediaOk) {
       lastError = "dns/https unhealthy";
       reason = "media_unhealthy";
-    } else if (!healthAgeOk || !providerAgeOk) {
+    } else if (!healthAgeOk) {
       lastError = "health stale";
       reason = "health_unverified";
     } else if (!node.sessionsValid || !sessionsFresh || node.activeSessions === null) {

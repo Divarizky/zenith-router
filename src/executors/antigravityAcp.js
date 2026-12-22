@@ -25,7 +25,7 @@ import {
   setAntigravityAcpProfileStatus,
 } from "../services/antigravityAcp/profiles.js";
 import { getProvider } from "../providers/index.js";
-import { enterProviderSlot, resolveProviderConcurrency } from "../services/trafficGuard.js";
+import { enterProviderSlot } from "../services/trafficGuard.js";
 import { estimateTokens, recordUsage } from "../services/usage.js";
 import {
   acquirePooledAcpClient,
@@ -505,7 +505,10 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
     const systemPromptHash = hashPooledAcpValue({ systemPromptAppend, clientSystemPromptAppend });
     try {
       const provider = getProvider("antigravity") || getProvider("antigravity-acp");
-      releaseSlot = await acquireAntigravityAcpAccountSlot(profile.id, { cap: resolveProviderConcurrency("antigravity") ?? resolveProviderConcurrency("antigravity-acp") ?? provider?.concurrency ?? 1, timeoutMs: provider?.queueTimeoutMs || 120000, signal });
+      // ACP is deliberately serialized per account. The worker pool has one
+      // leased process per account/generation, and Antigravity must not receive
+      // overlapping turns even if a stale DB setting raises provider concurrency.
+      releaseSlot = await acquireAntigravityAcpAccountSlot(profile.id, { cap: 1, timeoutMs: provider?.queueTimeoutMs || 120000, signal });
     } catch (error) {
       releaseTopologyOnce();
       if (error?.code === "ABORT_ERR") return openAiError("Request cancelled", "client_closed", "client_closed_request", 499);
@@ -601,7 +604,18 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
         poolLease,
         sessionId: session.sessionId,
         accountId: profile.id,
-        release: (() => { const releaseUse = acquireAntigravityAcpAccountUse(profile.id); return async (options = {}) => { releaseUse(); releaseSlot?.(); if (poolLease) await releasePooledAcpClient(poolLease, options); }; })(),
+        release: (() => {
+          const releaseUse = acquireAntigravityAcpAccountUse(profile.id);
+          return async (options = {}) => {
+            releaseUse();
+            // Return the pool lease before handing the account slot to the next
+            // waiter. Reversing this order lets the waiter acquire the slot
+            // while the one-client pool is still busy, causing ACP_POOL_BUSY ->
+            // acp_preflight_failed (502).
+            if (poolLease) await releasePooledAcpClient(poolLease, options);
+            releaseSlot?.();
+          };
+        })(),
         accountName: profile.name,
         bucket: entry.bucket || bucketForModel(entry.id),
         thinkingLevel: level || "none",

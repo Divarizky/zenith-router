@@ -26,6 +26,8 @@ import { workerIdForAccount } from "../src/services/antigravityAcp/accounts.js";
 import { recordAntigravityAcpAccountCatalog } from "../src/services/antigravityAcp/catalog.js";
 import { executeAntigravityAcp } from "../src/executors/antigravityAcp.js";
 import { setActiveAntigravityAcpAccount, resetAntigravityAcpPolicyForTests } from "../src/services/antigravityAcp/policy.js";
+import { setSetting } from "../src/services/settings.js";
+import { resetAntigravityAcpPoolForTests } from "../src/services/antigravityAcp/pool.js";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import {
@@ -199,6 +201,92 @@ test("a. concurrent requests stay pinned to the active account", async (t) => {
   assert.match(textB, /alpha-1 /);
   assert.match(textB, /alpha-2/);
   assert.doesNotMatch(textB, /beta-/);
+});
+
+test("ACP account slot serializes turns even when two requests arrive together", async (t) => {
+  const { fakeBin } = await setupIsolatedEnv(t);
+  await provisionTwoAccounts(fakeBin);
+  setActiveAntigravityAcpAccount(ID_A);
+
+  let activePrompts = 0;
+  let maxActivePrompts = 0;
+  let nextSession = 0;
+  const createClient = async () => ({
+    cwd: accountPaths(ID_A).workspace,
+    onUpdate() { return () => {}; },
+    async initialize() { return { protocolVersion: 1 }; },
+    async newSession() {
+      return {
+        sessionId: `serialized-${++nextSession}`,
+        models: { availableModels: [{ modelId: "model-a", name: "Model A" }], currentModelId: "model-a" },
+        currentModelId: "model-a",
+      };
+    },
+    async setModel() { return {}; },
+    async prompt() {
+      activePrompts++;
+      maxActivePrompts = Math.max(maxActivePrompts, activePrompts);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      activePrompts--;
+      return { stopReason: "end_turn" };
+    },
+    async cancel() {},
+    async close() {},
+  });
+
+  const [first, second] = await Promise.all([
+    executeAntigravityAcp({ body: { model: "model-a", messages: [{ role: "user", content: "one" }] }, createClient }),
+    executeAntigravityAcp({ body: { model: "model-a", messages: [{ role: "user", content: "two" }] }, createClient }),
+  ]);
+
+  assert.equal(first.status, 200, await first.clone().text());
+  assert.equal(second.status, 200, await second.clone().text());
+  assert.equal(maxActivePrompts, 1, "one Antigravity account must never run overlapping turns");
+});
+
+test("ACP pool waits for the serialized account slot instead of returning preflight 502", async (t) => {
+  const { fakeBin } = await setupIsolatedEnv(t);
+  await provisionTwoAccounts(fakeBin);
+  setActiveAntigravityAcpAccount(ID_A);
+  setSetting("provider_concurrency:antigravity", "2");
+  await resetAntigravityAcpPoolForTests();
+  t.after(() => resetAntigravityAcpPoolForTests());
+
+  let activePrompts = 0;
+  let maxActivePrompts = 0;
+  const createClient = async () => ({
+    cwd: accountPaths(ID_A).workspace,
+    onUpdate() { return () => {}; },
+    onClose() { return () => {}; },
+    async initialize() { return { protocolVersion: 1 }; },
+    async newSession() {
+      return {
+        sessionId: `pooled-serialized-${Date.now()}`,
+        models: { availableModels: [{ modelId: "model-a", name: "Model A" }], currentModelId: "model-a" },
+      };
+    },
+    async setModel() { return {}; },
+    async prompt() {
+      activePrompts++;
+      maxActivePrompts = Math.max(maxActivePrompts, activePrompts);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      activePrompts--;
+      return { stopReason: "end_turn" };
+    },
+    async cancel() {},
+    async close() {},
+  });
+
+  const request = (content) => executeAntigravityAcp({
+    body: { model: "model-a", messages: [{ role: "user", content }] },
+    clientSession: { key: "serialized-conversation", source: "header" },
+    createClient,
+  });
+  const [first, second] = await Promise.all([request("one"), request("two")]);
+
+  assert.equal(first.status, 200, await first.clone().text());
+  assert.equal(second.status, 200, await second.clone().text());
+  assert.equal(maxActivePrompts, 1);
 });
 
 test("b. crash isolation: worker A transport failure does not affect worker B streaming to [DONE]", async (t) => {

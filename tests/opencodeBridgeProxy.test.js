@@ -81,12 +81,10 @@ test("OpencodeExecutor keeps proxy routing on gate retries through a configured 
       proxyUrl: DUMMY_PROXY,
     });
 
-    assert.equal(res.status, 200);
-    assert.equal(calls.length, 2, "gate rejection triggers one retry");
-    for (const call of calls) {
-      assert.equal(call.url, "http://localhost:20130/v1/chat/completions");
-      assert.equal(call.headers["x-zenith-proxy"], DUMMY_PROXY);
-    }
+    assert.equal(res.status, 403);
+    assert.equal(calls.length, 1, "authoritative 403 refusal must not retry through the bridge");
+    assert.equal(calls[0].url, "http://localhost:20130/v1/chat/completions");
+    assert.equal(calls[0].headers["x-zenith-proxy"], DUMMY_PROXY);
   } finally {
     if (previousBaseUrl === undefined) delete process.env.ZENITH_OPENCODE_BASE_URL;
     else process.env.ZENITH_OPENCODE_BASE_URL = previousBaseUrl;

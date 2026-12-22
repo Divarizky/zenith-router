@@ -34,6 +34,7 @@ import {
   noteProxyPoolSuccess,
   extractWarpNode,
 } from "../proxyPools.js";
+import { isOpencodePolicyAccessRefusal } from "../opencodeGate.js";
 import { probeStreamError } from "../streamProbe.js";
 import { ensureKiroProfileArn } from "../kiroProfile.js";
 import {
@@ -493,6 +494,12 @@ export async function executeWithFallback({
       continue;
     }
 
+    // OpenCode access/policy refusals are authoritative: preserve them for the
+    // caller without sweeping proxies, rotating accounts, or signaling WARP.
+    if (provider.id === "opencode" && isOpencodePolicyAccessRefusal(res.status, errText)) {
+      return { ok: false, response: lastFailureResponse };
+    }
+
     // Transient failure: cool down, apply jitter, and try next account before any bytes are sent to client
     if (res.status === 429 || res.status >= 500) {
       // Nous fair-share is an authoritative account x model cooldown. Do not
@@ -530,7 +537,7 @@ export async function executeWithFallback({
         warpPoolsTried += 1;
         if (res.status === 429) {
           warp429Count += 1;
-          if (provider.id === "opencode") warpSignalTriggered = true;
+          if (provider.id === "opencode" && errText.includes("FreeUsageLimit")) warpSignalTriggered = true;
         }
       }
       dispatchProxyFailureSignal(proxyEntry, {
@@ -678,10 +685,13 @@ export async function executeWithFallback({
 
     // Account-level failures can be isolated to this credential; try the next one.
     if (res.status === 401 || res.status === 402 || res.status === 403) {
-      if (proxyEntry && extractWarpNode(proxyEntry) !== null) warpPoolsTried += 1;
-      if (res.status === 403 && proxyEntry?.rotate_url) {
-        notifyProxyRotate(proxyEntry, { status: res.status, reason: errText.slice(0, 120) }).catch(() => {});
+      if (provider.id === "opencode" && isOpencodePolicyAccessRefusal(res.status, errText)) {
+        // OpenCode access policy is not a credential failure. Do not rotate
+        // sessions/accounts/proxies to evade it; outer routing may still use an
+        // explicitly authorized fallback provider.
+        return { ok: false, response: lastFailureResponse };
       }
+      if (proxyEntry && extractWarpNode(proxyEntry) !== null) warpPoolsTried += 1;
       if (connection.id && parkThresholdReached(connection, { requestId: attemptId })) {
         setConnectionCooldown(connection.id, Date.now() + ACCOUNT_PARK_MS);
       }

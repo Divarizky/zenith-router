@@ -29,6 +29,7 @@ const strikeState = new Map();
 // Wording of the egress-level block. A request refused like this was not
 // misshaped, so a second identical request can only extend the block.
 const NETWORK_BLOCK_RE = /abusive traffic|ip address|current network|detect abuse/i;
+const POLICY_ACCESS_RE = /third[- ]party inference|not available from .*network|access denied|unauthorized|requires .*paid|authorized .*access/i;
 
 function safeJson(text) {
   try {
@@ -54,6 +55,12 @@ export function msUntilNextMidnightUtc(now = Date.now()) {
 /** 401/403 are the gate's statuses; 426 is its version-floor handshake; 429 is free-usage limit. */
 export function isOpencodeGateStatus(status) {
   return status === 401 || status === 403 || status === 426 || status === 429;
+}
+
+// OpenCode's HTTP 403/429 responses are authoritative access/quota decisions.
+// They must never be treated as a transient identity or egress failure.
+export function isOpencodeAuthoritativeRefusal(status) {
+  return status === 403 || status === 429;
 }
 
 export function isOpencodeFreeUsageLimit(text = "") {
@@ -121,6 +128,12 @@ export function opencodeGateKey(proxyUrl) {
 /** The refusal says the network, not the request, is the problem. */
 export function isOpencodeNetworkBlock(text = "") {
   return NETWORK_BLOCK_RE.test(String(text || ""));
+}
+
+/** Access/policy refusals are not egress failures and must never be retried or rotated. */
+export function isOpencodePolicyAccessRefusal(status, text = "") {
+  if (status !== 401 && status !== 403) return false;
+  return POLICY_ACCESS_RE.test(String(text || ""));
 }
 
 /** Base cooldown doubled per consecutive refusal, capped at ten minutes. */

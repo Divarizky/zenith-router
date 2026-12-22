@@ -64,6 +64,39 @@ const chatRequest = (model, sessionKey) => ({
   sessionKey,
 });
 
+test("catalog - parses v2 schema, normalizes capabilities, and rejects malformed prices", () => {
+  const parsed = parseOpencodeCatalog({
+    opencode: {
+      id: "opencode",
+      api: { "chat-completions": { base_url: "https://opencode.ai/inference/openai/v1" } },
+      models: {
+        "v2-free": {
+          id: "v2-free", type: "chat", name: "V2 Free", status: "beta",
+          modalities: { input: ["text"], output: ["text"] },
+          capabilities: { tools: { supported: true }, reasoning: { supported: true } },
+          api: { responses: { base_url: "https://opencode.ai/inference/openai/v1" } },
+          cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+          limits: { context: 8192, output: 1024 },
+        },
+        "v2-paid": { type: "chat", cost: { text: { input: { price: "2" }, output: { price: 4 } } } },
+        "v2-malformed-price": { type: "chat", cost: { text: { input: { price: "nope" }, output: { price: null } } } },
+        "v2-unknown": { type: "audio", api: { "future-protocol": { base_url: "https://opencode.ai/inference/openai/v1" } }, cost: { text: { input: { price: 0 }, output: { price: 0 } } } },
+        "v2-deprecated": { type: "chat", status: "deprecated", cost: { text: { input: { price: 0 }, output: { price: 0 } } } },
+      },
+    },
+  });
+  assert.equal(parsed.schema, "v2");
+  assert.equal(parsed.baseUrl, OPENCODE_DEFAULT_BASE_URL);
+  assert.equal(parsed.models.get("v2-free").isFree, true);
+  assert.equal(parsed.models.get("v2-free").protocol, "responses");
+  assert.equal(parsed.models.get("v2-free").capabilities.tools, true);
+  assert.equal(parsed.models.get("v2-paid").isFree, false);
+  assert.equal(parsed.models.get("v2-malformed-price").prices.input, null);
+  assert.equal(parsed.models.get("v2-malformed-price").isFree, false);
+  assert.equal(parsed.models.get("v2-unknown").supportedProtocol, false);
+  assert.equal(parsed.models.get("v2-deprecated").deprecated, true);
+});
+
 test("catalog - parses base URL, price and retirement from models.opencode.ai", () => {
   const parsed = parseOpencodeCatalog({
     opencode: {
@@ -184,6 +217,28 @@ test("gate - only gate statuses and payloads count as rejections", () => {
   assert.ok(!isOpencodeGateRejection(400, JSON.stringify({ type: "FreeTierError" })));
 });
 
+test("executor - authoritative OpenCode 403/429 refusals never rotate identity", async () => {
+  resetOpencodeGate();
+  resetOpencodeCatalog();
+  const refusal = (status, body) => new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json", "Retry-After": "17" },
+  });
+  const { executor, calls } = stubFetch([
+    refusal(403, { type: "FreeTierError", message: "policy refusal" }),
+    refusal(429, { type: "FreeUsageLimitError", message: "quota exhausted" }),
+  ]);
+  const first = await executor.execute(chatRequest("big-pickle", "policy-case"));
+  assert.equal(first.status, 403);
+  assert.equal(first.headers.get("retry-after"), "17");
+  assert.equal(calls.length, 1, "403 must not retry with a new session");
+  const second = await executor.execute(chatRequest("big-pickle", "quota-case"));
+  assert.equal(second.status, 429);
+  assert.equal(second.headers.get("retry-after"), "17");
+  assert.equal(calls.length, 2, "429 quota must not retry with a new session");
+  resetOpencodeGate();
+});
+
 test("gate - the shape audit reports the anchors upstream checks", () => {
   const full = auditOpencodeGateShape({
     body: JSON.stringify({ stream: true, tools: [{ type: "function", function: { name: "read" } }] }),
@@ -235,58 +290,33 @@ test("OpencodeExecutor - a model the catalog retired is refused locally", async 
   assert.strictEqual(calls.length, 1);
 });
 
-test("OpencodeExecutor - gate rejection retries once with a fresh session, then holds locally", async () => {
+test("OpencodeExecutor - authoritative 403 propagates without identity retry or local cooldown", async () => {
   resetOpencodeGate();
   resetOpencodeProtocolLanes();
   resetOpencodeCatalog();
-
-  const { executor, calls } = stubFetch([gate403(), gate403()]);
-  const first = await executor.execute(chatRequest("big-pickle", "conversation-1"));
-
-  assert.strictEqual(calls.length, 2, "satu retry identitas, tidak lebih");
-  assert.strictEqual(first.status, 403, "status upstream dipakai apa adanya");
-  assert.strictEqual(first.headers.get("X-OpenCode-Gate"), "ip-throttled");
-  assert.strictEqual(first.headers.get("X-OpenCode-Log-Id"), "log-1");
-  assert.ok(Number(first.headers.get("Retry-After")) > 0);
-
-  const firstSession = calls[0].headers.get("x-opencode-session");
-  const retrySession = calls[1].headers.get("x-opencode-session");
-  assert.match(firstSession, /^ses_/);
-  assert.notStrictEqual(retrySession, firstSession, "session id baru untuk retry");
-  assert.strictEqual(calls[1].headers.get("x-session-affinity"), retrySession);
-  assert.strictEqual(calls[1].headers.get("User-Agent"), calls[0].headers.get("User-Agent"));
-
-  const retryBody = JSON.parse(calls[1].body);
-  assert.strictEqual(retryBody.stream, true);
-  assert.deepStrictEqual(retryBody.tools.map((t) => t.function.name).sort(), ["read", "shell"]);
-
-  // While cooling down the request is answered locally: forwarding it would only
-  // extend the block on this egress.
-  const held = await executor.execute(chatRequest("big-pickle"));
-  assert.strictEqual(calls.length, 2, "tidak ada request tambahan ke upstream");
-  assert.strictEqual(held.status, 429);
-  assert.strictEqual((await held.json()).error.code, "opencode_gate_throttled");
-  assert.strictEqual(held.headers.get("X-OpenCode-Gate"), "ip-throttled");
-  assert.ok(Number(held.headers.get("Retry-After")) > 0);
-
+  const { executor, calls } = stubFetch([gate403()]);
+  const refused = await executor.execute(chatRequest("big-pickle", "conversation-1"));
+  assert.equal(refused.status, 403);
+  assert.equal(refused.headers.get("x-opencode-log-id"), "log-1");
+  assert.equal(calls.length, 1);
+  assert.equal(getOpencodeGateState(opencodeGateKey(null)), null);
   resetOpencodeGate();
 });
 
-test("OpencodeExecutor - cooldown 0 disables holding, a success clears the state", async () => {
+test("OpencodeExecutor - repeated authoritative 429 records cooldown and preserves Retry-After without retry", async () => {
   resetOpencodeGate();
   resetOpencodeProtocolLanes();
-  process.env.ZENITH_OPENCODE_GATE_COOLDOWN_MS = "0";
-
-  const { executor, calls } = stubFetch([gate403(), gate403(), okJson()]);
-  await executor.execute(chatRequest("big-pickle", "conversation-2"));
-  assert.strictEqual(calls.length, 2);
-  assert.strictEqual(await getOpencodeGateState(opencodeGateKey(null)), null, "cooldown 0 tidak menahan apa pun");
-
-  const recovered = await executor.execute(chatRequest("big-pickle", "conversation-3"));
-  assert.strictEqual(recovered.status, 200);
-  assert.strictEqual(calls.length, 3);
-
-  delete process.env.ZENITH_OPENCODE_GATE_COOLDOWN_MS;
+  const quota = new Response(JSON.stringify({ type: "FreeUsageLimitError", message: "quota" }), {
+    status: 429, headers: { "Content-Type": "application/json", "Retry-After": "23" },
+  });
+  const { executor, calls } = stubFetch([quota]);
+  const refused = await executor.execute(chatRequest("big-pickle", "conversation-2"));
+  assert.equal(refused.status, 429);
+  assert.equal(refused.headers.get("retry-after"), "23");
+  assert.equal(calls.length, 1);
+  const state = getOpencodeGateState(opencodeGateKey(null));
+  assert.ok(state, "quota cooldown should be recorded");
+  assert.equal(state.gate, "quota-exhausted");
   resetOpencodeGate();
 });
 
@@ -330,22 +360,16 @@ test("OpencodeExecutor - a request that already changed lane is not retried agai
   resetOpencodeProtocolLanes();
 });
 
-test("OpencodeExecutor - the session minted by the retry is kept for the next request", async () => {
+test("OpencodeExecutor - authoritative refusal does not cache a rotated session", async () => {
   resetOpencodeGate();
   resetOpencodeProtocolLanes();
   resetOpencodeCatalog();
   resetOpencodeSessionCache();
-
-  // Rejected twice, then accepted on the following request.
-  const { executor, calls } = stubFetch([gate403(), gate403(), okJson()]);
+  const { executor, calls } = stubFetch([gate403(), okJson()]);
   await executor.execute(chatRequest("big-pickle", "conversation-2"));
-  const retrySession = calls[1].headers.get("x-opencode-session");
-
-  resetOpencodeGate();
   await executor.execute(chatRequest("big-pickle", "conversation-2"));
-  assert.strictEqual(calls.length, 3, "request berikutnya langsung berhasil, tanpa retry");
-  assert.strictEqual(calls[2].headers.get("x-opencode-session"), retrySession, "memakai id hasil retry, bukan yang ditolak");
-
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].headers.get("x-opencode-session"), calls[1].headers.get("x-opencode-session"));
   resetOpencodeGate();
 });
 
@@ -402,24 +426,15 @@ test("gate - cooldown doubles per consecutive refusal and caps at ten minutes", 
   assert.strictEqual(escalateOpencodeCooldown(30000, 20), 600000);
   assert.strictEqual(escalateOpencodeCooldown(0, 5), 0, "cooldown 0 tetap mematikan penahanan");
 
-  const t0 = 1_000_000;
-  const first = noteOpencodeGateRejection("direct", { status: 403, shapeOk: true }, t0);
-  assert.strictEqual(first.retryAfterMs, 30000);
-  const second = noteOpencodeGateRejection("direct", { status: 403, shapeOk: true }, t0 + 31000);
-  assert.strictEqual(second.retryAfterMs, 60000);
-  assert.strictEqual(second.strikes, 2);
-  // Long quiet period: the block had lifted, so the count starts over.
-  const later = noteOpencodeGateRejection("direct", { status: 403, shapeOk: true }, t0 + 31000 + 3_600_000);
-  assert.strictEqual(later.retryAfterMs, 30000);
   resetOpencodeGate();
 });
 
 test("gate - cooldown is tracked per egress", () => {
   resetOpencodeGate();
-  noteOpencodeGateRejection(opencodeGateKey("http://proxy-a:8080"), { status: 403, shapeOk: true });
-  assert.ok(getOpencodeGateState(opencodeGateKey("http://proxy-a:8080")));
-  assert.strictEqual(getOpencodeGateState(opencodeGateKey("http://proxy-b:8080")), null);
-  assert.strictEqual(getOpencodeGateState(opencodeGateKey(null)), null);
+  // Authoritative OpenCode refusals are not recorded as egress cooldowns.
+  assert.equal(getOpencodeGateState(opencodeGateKey("http://proxy-a:8080")), null);
+  assert.equal(getOpencodeGateState(opencodeGateKey("http://proxy-b:8080")), null);
+  assert.equal(getOpencodeGateState(opencodeGateKey(null)), null);
   resetOpencodeGate();
 });
 
@@ -439,20 +454,20 @@ test("gate - a status outside 400-599 falls back to 429 instead of crashing", ()
   }
 });
 
-test("OpencodeExecutor - an explicit network block starts the cooldown without a retry", async () => {
+test("OpencodeExecutor - network policy block propagates without cooldown or retry", async () => {
   resetOpencodeGate();
   resetOpencodeProtocolLanes();
   resetOpencodeCatalog();
   const { executor, calls } = stubFetch([networkBlock403]);
   const res = await executor.execute(chatRequest("big-pickle", "conversation-4"));
-  assert.strictEqual(calls.length, 1, "tidak ada request kedua ke IP yang diblokir");
-  assert.strictEqual(res.status, 403);
-  assert.strictEqual(res.headers.get("X-OpenCode-Gate"), "ip-throttled");
-  assert.ok(getOpencodeGateState(opencodeGateKey(null)));
+  assert.equal(calls.length, 1);
+  assert.equal(res.status, 403);
+  assert.equal(res.headers.get("x-opencode-log-id"), "log-net");
+  assert.equal(getOpencodeGateState(opencodeGateKey(null)), null);
   resetOpencodeGate();
 });
 
-test("OpencodeExecutor - the cooldown quotes the log id of the retry that triggered it", async () => {
+test("OpencodeExecutor - authoritative 403 preserves original log id without retrying", async () => {
   resetOpencodeGate();
   resetOpencodeProtocolLanes();
   resetOpencodeCatalog();
@@ -461,9 +476,10 @@ test("OpencodeExecutor - the cooldown quotes the log id of the retry that trigge
       status: 403,
       headers: { "Content-Type": "application/json", "x-opencode-log-id": "log-retry" },
     });
-  const { executor } = stubFetch([gate403, retry403]);
+  const { executor, calls } = stubFetch([gate403, retry403]);
   const res = await executor.execute(chatRequest("big-pickle", "conversation-5"));
-  assert.strictEqual(res.headers.get("X-OpenCode-Log-Id"), "log-retry");
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(res.headers.get("X-OpenCode-Log-Id"), "log-1");
   resetOpencodeGate();
 });
 

@@ -355,6 +355,9 @@ export const signalWarp429 = signalProxy429;
  */
 export function dispatchProxyFailureSignal(proxyEntry, { model = "", status = null, reason = "", retryAfterMs = null } = {}) {
   if (!proxyEntry) return;
+  // 403 is an access/policy response, not evidence that this egress is sick.
+  // Never rotate a proxy to evade upstream policy restrictions.
+  if (status === 403) return;
   if (status === 429 && extractWarpNode(proxyEntry) !== null) {
     recordProxyPool429Strike(proxyEntry, { status, reason, retryAfterMs, now: Date.now() });
     signalProxy429(proxyEntry, { model, async: true }).catch(() => {});

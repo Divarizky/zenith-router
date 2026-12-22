@@ -3,7 +3,12 @@ import { randomBytes } from "node:crypto";
 import { prepareResponsesBody, restoreResponsesToolNames, MAX_OUTPUT_TOKENS as MAX_RESPONSES_OUTPUT_TOKENS } from "./opencodeResponses.js";
 import { effectiveMaxTokens, MAX_OUTPUT_TOKENS } from "../utils/tokenBudget.js";
 import { openaiToResponsesRequest, responsesToOpenAIRequest } from "../translator/responses.js";
-import { getOpencodeBaseUrlOverride, isOpencodeModelDeprecated, resolveOpencodeUrl } from "../services/opencodeCatalog.js";
+import {
+  getOpencodeBaseUrlOverride,
+  getOpencodeModelInfo,
+  isOpencodeModelDeprecated,
+  resolveOpencodeUrl,
+} from "../services/opencodeCatalog.js";
 import {
   auditOpencodeGateShape,
   buildOpencodeGateResponse,
@@ -11,6 +16,8 @@ import {
   isOpencodeGateRejection,
   isOpencodeGateShapeOk,
   isOpencodeNetworkBlock,
+  isOpencodePolicyAccessRefusal,
+  isOpencodeAuthoritativeRefusal,
   isOpencodeGateStatus,
   isOpencodeFreeUsageLimit,
   listMissingOpencodeGateAnchors,
@@ -36,6 +43,16 @@ const MAX_COUNTER_PER_MS = 16;
 function isLoopbackHostname(hostname) {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   return host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
+}
+
+function isValidRequiredProxy(proxyUrl) {
+  if (typeof proxyUrl !== "string" || !proxyUrl.trim() || /\s/.test(proxyUrl)) return false;
+  try {
+    const parsed = new URL(proxyUrl);
+    return parsed.protocol === "http:" && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
 }
 
 function getBridgeDispatch(url, headers, proxyUrl, requireProxy) {
@@ -203,7 +220,12 @@ export function opencodeLaneForModel(model) {
   // chat-shaped body for every model instead of one the bridge would 404.
   if (getOpencodeBaseUrlOverride()) return "chat";
   const dynamic = getOpencodeProtocolLane(model);
-  if (dynamic === "responses" || dynamic === "chat") return dynamic;
+  if (dynamic === "responses" || dynamic === "chat" || dynamic === "messages") return dynamic;
+  const metadata = getOpencodeModelInfo(model);
+  if (metadata?.supportedProtocol === false) return "unsupported";
+  if (metadata?.protocol === "responses" || metadata?.protocol === "messages" || metadata?.protocol === "chat") {
+    return metadata.protocol;
+  }
   if (RESPONSES_MODELS.has(model)) return "responses";
   if (MESSAGES_MODELS.has(model)) return "messages";
   return "chat";
@@ -508,7 +530,7 @@ export function ensureAssistantReasoningContent(body, model) {
 
 export class OpencodeExecutor extends BaseExecutor {
   async execute({ url, method = "POST", headers = {}, body, signal, timeoutMs, proxyUrl, proxyMeta = null, requireProxy = false, connection, stream = false, targetModel, targetFormat, sessionKey = null, dispatchBudget = null, dispatchAlreadyCounted = false }) {
-    if (requireProxy && !proxyUrl) return new Response(JSON.stringify({ error: { code: "proxy_required" } }), { status: 503, headers: { "content-type": "application/json" } });
+    if (requireProxy && !isValidRequiredProxy(proxyUrl)) return new Response(JSON.stringify({ error: { code: "proxy_required", message: "A valid HTTP proxy is required." } }), { status: 503, headers: { "content-type": "application/json" } });
     if (requireProxy && getOpencodeBaseUrlOverride()) {
       let trusted = false;
       try { trusted = isLoopbackHostname(new URL(getOpencodeBaseUrlOverride()).hostname); } catch {}
@@ -541,8 +563,15 @@ export class OpencodeExecutor extends BaseExecutor {
     }
 
     let lane = opencodeLaneForModel(model);
-    if (String(targetFormat).includes("responses")) lane = "responses";
-    else if (String(targetFormat) === "claude") lane = "messages";
+    // Explicit authorized configuration remains authoritative; catalog metadata
+    // supplies the default only when the caller did not choose a target format.
+    const explicitLane = String(targetFormat).includes("responses")
+      ? "responses"
+      : String(targetFormat) === "claude" ? "messages" : null;
+    if (explicitLane) lane = explicitLane;
+    else if (lane === "unsupported") {
+      return new Response(JSON.stringify({ error: { message: `Model '${model}' advertises an unsupported OpenCode protocol.`, type: "invalid_request_error", code: "unsupported_protocol" } }), { status: 400, headers: { "Content-Type": "application/json" } });
+    }
     let path = lanePath(lane);
 
     if (!this.fetchFn) {
@@ -740,9 +769,43 @@ export class OpencodeExecutor extends BaseExecutor {
         const isQuotaLimit = res.status === 429 && isOpencodeFreeUsageLimit(firstText);
         let retryRes = null;
 
-        // An explicit network block or quota limit is not a shape problem: a second request
-        // from the same IP/account only extends it, so the cooldown starts right away.
-        if ((isOpencodeNetworkBlock(firstText) || isQuotaLimit) && shapeOk) {
+        // Policy/access refusals and quota limits are authoritative restrictions:
+        // never rotate identity, proxy, or session to bypass them. Always replace
+        // the response with the bounded text read so stalled error streams close.
+        if (isOpencodePolicyAccessRefusal(res.status, firstText)) {
+          res = new Response(firstText, {
+            status: res.status,
+            statusText: res.statusText,
+            headers: res.headers,
+          });
+        } else if (isQuotaLimit) {
+          const state = noteOpencodeGateRejection(gateKey, {
+            status: res.status,
+            shape,
+            shapeOk,
+            logId: firstLogId,
+            missing,
+            retryAfterMs: firstRetryAfterMs,
+            gatewayBudget,
+            error: firstText,
+          });
+          const quotaHeaders = withOpencodeGateHeaders(res, state);
+          // Preserve upstream Retry-After when present so downstream pool
+          // cooldowns honor the full server deadline instead of the 60s client cap.
+          const upstreamRetryAfter = res.headers?.get?.("retry-after");
+          if (upstreamRetryAfter) quotaHeaders.set("Retry-After", upstreamRetryAfter);
+          res = new Response(firstText, {
+            status: res.status,
+            statusText: res.statusText,
+            headers: quotaHeaders,
+          });
+        } else if (isOpencodeAuthoritativeRefusal(res.status)) {
+          res = new Response(firstText, {
+            status: res.status,
+            statusText: res.statusText,
+            headers: res.headers,
+          });
+        } else if (isOpencodeNetworkBlock(firstText) && shapeOk) {
           dispatchProxyFailureSignal(proxyMeta, {
             model,
             status: res.status,

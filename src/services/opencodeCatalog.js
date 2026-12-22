@@ -12,7 +12,10 @@ import { captureLine } from "./logger.js";
 import { isOpencodeBridgeActive } from "./opencodeBridge.js";
 import { DEFAULT_BRIDGE_URL } from "../bridge/opencode-bridge.js";
 
-export const OPENCODE_CATALOG_URL = "https://models.opencode.ai/api.json";
+// v2 is the official OpenCode CLI catalog query. The legacy /api.json shape is
+// still accepted below for mirrors and older snapshots.
+export const OPENCODE_CATALOG_URL = "https://models.opencode.ai/experimental/v2.0/api.json?type=chat,decision,image,video,realtime,embedding,transcription,speech&include=openai-codex,openai-chatgpt";
+export const OPENCODE_CATALOG_LEGACY_URL = "https://models.opencode.ai/api.json";
 export const OPENCODE_DEFAULT_BASE_URL = "https://opencode.ai/inference/openai/v1";
 export const OPENCODE_LEGACY_BASE_URL = "https://opencode.ai/inference/v1";
 export const OPENCODE_CATALOG_TTL_MS = 6 * 60 * 60 * 1000;
@@ -29,7 +32,17 @@ export function resetOpencodeCatalog() {
 }
 
 export function isTrustedCatalogBaseUrl(url) {
-  return typeof url === "string" && TRUSTED_CATALOG_BASE_RE.test(url);
+  if (typeof url !== "string" || !url.trim()) return false;
+  try {
+    const parsed = new URL(url.trim());
+    // Do not accept credentials, non-HTTPS URLs, or a hostname which merely
+    // contains the trusted suffix. Catalog data is an endpoint authority.
+    return parsed.protocol === "https:" &&
+      !parsed.username && !parsed.password &&
+      TRUSTED_CATALOG_BASE_RE.test(parsed.href);
+  } catch {
+    return false;
+  }
 }
 
 function trimBase(url) {
@@ -48,33 +61,94 @@ function laneSuffix(lane) {
  * `cost.input === 0` is what makes a model free — the name suffix is not
  * authoritative upstream, e.g. `jev-*` are free evaluation models.
  */
+const SUPPORTED_PROTOCOLS = new Set(["chat-completions", "chat", "responses", "messages"]);
+
+function finitePrice(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function protocolForKey(key) {
+  const value = String(key || "").toLowerCase();
+  if (value === "chat-completions" || value === "completions" || value === "chat") return "chat";
+  if (value === "responses" || value === "openai-responses") return "responses";
+  if (value === "messages" || value === "anthropic-messages") return "messages";
+  return value || null;
+}
+
+function routeMetadata(raw) {
+  const routes = raw?.api && typeof raw.api === "object" && !Array.isArray(raw.api) ? raw.api : {};
+  // v2 orders APIs by preference; preserve that order when selecting a route.
+  for (const [key, entry] of Object.entries(routes)) {
+    const protocol = protocolForKey(key);
+    const base = entry && typeof entry === "object" ? entry.base_url ?? entry.baseURL : entry;
+    if (!protocol) continue;
+    return {
+      protocol,
+      supported: SUPPORTED_PROTOCOLS.has(protocol),
+      api: isTrustedCatalogBaseUrl(base) ? trimBase(base) : null,
+    };
+  }
+  const legacyApi = raw?.provider?.api ?? (typeof raw?.api === "string" ? raw.api : null);
+  return {
+    protocol: raw?.protocol ? protocolForKey(raw.protocol) : null,
+    supported: !raw?.protocol || SUPPORTED_PROTOCOLS.has(protocolForKey(raw.protocol)),
+    api: isTrustedCatalogBaseUrl(legacyApi) ? trimBase(legacyApi) : null,
+  };
+}
+
 function parseModel(id, raw) {
   if (!raw || typeof raw !== "object") return null;
-  const cost = raw.cost && typeof raw.cost === "object" ? raw.cost : null;
-  const api = raw.provider?.api ?? raw.api;
+  const legacyCost = raw.cost && typeof raw.cost === "object" ? raw.cost : null;
+  const v2Cost = legacyCost?.text && typeof legacyCost.text === "object" ? legacyCost.text : null;
+  const inputPrice = finitePrice(v2Cost?.input?.price ?? legacyCost?.input);
+  const outputPrice = finitePrice(v2Cost?.output?.price ?? legacyCost?.output);
+  const route = routeMetadata(raw);
+  const rawStatus = typeof raw.status === "string" ? raw.status.toLowerCase() : "";
+  const status = new Set(["alpha", "beta", "deprecated"]).has(rawStatus) ? rawStatus : "active";
+  const capabilities = raw.capabilities && typeof raw.capabilities === "object" ? raw.capabilities : {};
+  const reasoning = Boolean(raw.reasoning ?? capabilities.reasoning?.supported);
+  const tools = capabilities.tools?.supported === true || Boolean(raw.tools);
+  // Legacy catalogs omit output cost for free entries; v2 requires both prices.
+  const isFree = v2Cost ? inputPrice === 0 && outputPrice === 0 : inputPrice === 0;
   return {
     id,
     name: typeof raw.name === "string" && raw.name ? raw.name : id,
-    deprecated: raw.status === "deprecated",
-    api: isTrustedCatalogBaseUrl(api) ? trimBase(api) : null,
-    isFree: cost ? Number(cost.input) === 0 : false,
-    reasoning: Boolean(raw.reasoning),
-    limit: raw.limit && typeof raw.limit === "object" ? raw.limit : null,
+    type: typeof raw.type === "string" ? raw.type.toLowerCase() : "chat",
+    status,
+    deprecated: status === "deprecated",
+    api: route.api,
+    protocol: route.protocol,
+    supportedProtocol: route.supported,
+    isFree,
+    prices: { input: inputPrice, output: outputPrice },
+    reasoning,
+    capabilities: { tools, reasoning, temperature: capabilities.temperature === true },
+    limit: raw.limit ?? raw.limits ?? null,
   };
 }
 
 /** Parse a catalog payload into `{ baseUrl, models }`, or null when unusable. */
 export function parseOpencodeCatalog(json) {
-  const oc = json?.opencode;
+  // v2 is a provider map; v1 was wrapped as { opencode: { api, models } }.
+  const oc = json?.opencode && typeof json.opencode === "object"
+    ? json.opencode
+    : json && typeof json === "object" && json.models && json.id === "opencode"
+      ? json
+      : null;
   if (!oc || typeof oc !== "object") return null;
   const models = new Map();
   for (const [id, raw] of Object.entries(oc.models || {})) {
     const model = parseModel(id, raw);
     if (model) models.set(id, model);
   }
-  const hasBase = isTrustedCatalogBaseUrl(oc.api);
+  // Provider-level v2 API entries are defaults; v1 has `api` directly.
+  const providerApis = oc.api && typeof oc.api === "object" && !Array.isArray(oc.api) ? oc.api : {};
+  const firstApi = Object.values(providerApis).find((entry) => entry && typeof entry === "object");
+  const providerBase = firstApi?.base_url ?? firstApi?.baseURL ?? oc.api;
+  const hasBase = isTrustedCatalogBaseUrl(providerBase);
   if (models.size === 0 && !hasBase) return null;
-  return { baseUrl: hasBase ? trimBase(oc.api) : OPENCODE_DEFAULT_BASE_URL, models };
+  return { baseUrl: hasBase ? trimBase(providerBase) : OPENCODE_DEFAULT_BASE_URL, models, schema: json?.opencode?.api ? "v2" : "legacy" };
 }
 
 /** Install a payload without fetching; used by the model sync and by tests. */
@@ -97,6 +171,10 @@ export function getOpencodeModelInfo(model) {
   const id = typeof model === "string" ? model : model?.id;
   if (!id || !snapshot) return null;
   return snapshot.models.get(id) || snapshot.models.get(String(id).toLowerCase()) || null;
+}
+
+export function getOpencodeModelProtocol(model) {
+  return getOpencodeModelInfo(model)?.protocol || null;
 }
 
 export function isOpencodeModelDeprecated(model) {
@@ -174,13 +252,22 @@ export async function refreshOpencodeCatalog({ fetchImpl, timeoutMs = OPENCODE_C
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     timer.unref?.();
     try {
-      const res = await doFetch(OPENCODE_CATALOG_URL, {
+      const request = (url) => doFetch(url, {
         headers: { Accept: "application/json" },
         signal: controller.signal,
       });
-      if (!res?.ok) return { ok: false, status: res?.status, code: "upstream_error" };
-      const parsed = parseOpencodeCatalog(await res.json());
-      if (!parsed) return { ok: false, status: res.status, code: "malformed" };
+      let res = await request(OPENCODE_CATALOG_URL);
+      let payload = res?.ok ? await res.json() : null;
+      let parsed = payload ? parseOpencodeCatalog(payload) : null;
+      // Mirrors and older OpenCode installations may only expose v1. A failed
+      // or unusable v2 response falls back to the legacy endpoint; a good
+      // installed snapshot is retained if both forms fail.
+      if (!parsed && res?.status !== 304) {
+        res = await request(OPENCODE_CATALOG_LEGACY_URL);
+        payload = res?.ok ? await res.json() : null;
+        parsed = payload ? parseOpencodeCatalog(payload) : null;
+      }
+      if (!res?.ok || !parsed) return { ok: false, status: res?.status, code: parsed ? "upstream_error" : "malformed" };
       snapshot = { ...parsed, fetchedAt: Date.now() };
       captureLine(`[OPENCODE] Catalog synced: ${parsed.models.size} models, base ${parsed.baseUrl}`);
       return { ok: true, count: parsed.models.size };

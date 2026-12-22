@@ -71,6 +71,14 @@ describe('classifyError', () => {
     assert.equal(classifyError(Object.assign(new Error('premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' })), ERROR_CLASSES.STREAM_INTERRUPTED);
   });
 
+  it('separates model unavailability and quota exhaustion from policy refusal', () => {
+    assert.equal(classifyError(410), ERROR_CLASSES.MODEL_UNAVAILABLE);
+    assert.equal(classifyError(402), ERROR_CLASSES.QUOTA_EXHAUSTED);
+    assert.equal(classifyError({ status: 403 }), ERROR_CLASSES.ACCESS_DENIED);
+    assert.equal(classifyError(new Error('FreeUsageLimitError: free usage limit reached')), ERROR_CLASSES.QUOTA_EXHAUSTED);
+    assert.equal(classifyError(new Error('Model retired: model_deprecated')), ERROR_CLASSES.MODEL_UNAVAILABLE);
+  });
+
   it('returns unknown for unrecognized or empty inputs', () => {
     assert.equal(classifyError(null), ERROR_CLASSES.UNKNOWN);
     assert.equal(classifyError(undefined), ERROR_CLASSES.UNKNOWN);
@@ -110,6 +118,11 @@ describe('shouldPenalizeProxyHealth', () => {
     assert.equal(shouldPenalizeProxyHealth(ERROR_CLASSES.AUTH_ERROR), false);
     assert.equal(shouldPenalizeProxyHealth(ERROR_CLASSES.ACCESS_DENIED), false);
     assert.equal(shouldPenalizeProxyHealth(ERROR_CLASSES.CLIENT_ABORT), false);
+  });
+
+  it('does not penalize quota_exhausted or model_unavailable', () => {
+    assert.equal(shouldPenalizeProxyHealth(ERROR_CLASSES.QUOTA_EXHAUSTED), false);
+    assert.equal(shouldPenalizeProxyHealth(ERROR_CLASSES.MODEL_UNAVAILABLE), false);
   });
 
   it('returns true for transport, timeout, dns, tls, upstream, stream, and unknown errors', () => {

@@ -7,10 +7,13 @@ import {
   INSTANCE_SCOPES,
   MAX_RECENT_EVENT_LIMIT,
   WARP_NODE_STATES,
+  PROVIDER_HEALTH_CONDITIONS,
   aggregateTraceMetrics,
   buildDashboardViewModel,
+  buildProviderHealthSummary,
   buildRecentEvents,
   buildWarpMonitoringViewModel,
+  classifyHealthCondition,
   classifyTraceOutcome,
   filterTraceRecords,
   normalizeFilters,
@@ -738,5 +741,111 @@ describe("warpMonitoring: secret safety", () => {
     assert.equal(event.outcome, "error");
     assert.equal(event.errorClass, "auth_error");
     assert.equal(view.nodes[0].id.includes("p@"), false);
+  });
+});
+
+describe("warpMonitoring: provider health summary", () => {
+  const records = [
+    trace({ request_id: "ok", provider: "openai", connect_ms: 10, ttft_ms: 100, duration_ms: 200 }),
+    trace({ request_id: "gone", provider: "opencode", model: "retired", http_status: 410, error_class: "model_deprecated", error_stage: "upstream_response" }),
+    trace({ request_id: "quota", provider: "opencode", http_status: 429, error_class: "FreeUsageLimitError", error_stage: "upstream_response", retry_after_ms: 45000 }),
+    trace({ request_id: "policy", provider: "anthropic", model: "claude-sonnet-4", http_status: 403, error_stage: "upstream_response" }),
+    trace({ request_id: "stream", provider: "openai", stream: true, stream_completed: false, http_status: 200, ttft_ms: 300, error_stage: "stream" }),
+    trace({ request_id: "net", provider: "openai", http_status: null, error_class: "ECONNRESET", error_stage: "connect" }),
+  ];
+
+  it("classifies distinct provider health conditions", () => {
+    assert.equal(classifyHealthCondition(records[0]), PROVIDER_HEALTH_CONDITIONS.OK);
+    assert.equal(classifyHealthCondition(records[1]), PROVIDER_HEALTH_CONDITIONS.MODEL_UNAVAILABLE);
+    assert.equal(classifyHealthCondition(records[2]), PROVIDER_HEALTH_CONDITIONS.QUOTA_EXHAUSTED);
+    assert.equal(classifyHealthCondition(records[3]), PROVIDER_HEALTH_CONDITIONS.POLICY_REFUSED);
+    assert.equal(classifyHealthCondition(records[4]), PROVIDER_HEALTH_CONDITIONS.STREAM_FAILURE);
+    assert.equal(classifyHealthCondition(records[5]), PROVIDER_HEALTH_CONDITIONS.TRANSPORT_ERROR);
+    assert.equal(classifyHealthCondition(trace({ http_status: 410 })), PROVIDER_HEALTH_CONDITIONS.MODEL_UNAVAILABLE);
+    assert.equal(classifyHealthCondition(trace({ http_status: 403 })), PROVIDER_HEALTH_CONDITIONS.POLICY_REFUSED);
+  });
+
+  it("aggregates conditions, quota hints, latency, streams, and per-provider buckets", () => {
+    const summary = buildProviderHealthSummary(records);
+
+    assert.equal(summary.totals.requests, 6);
+    assert.equal(summary.totals.successCount, 1);
+    assert.equal(summary.totals.failureCount, 5);
+    assert.equal(summary.totals.modelUnavailableCount, 1);
+    assert.equal(summary.totals.quotaExhaustedCount, 1);
+    assert.equal(summary.totals.policyRefusedCount, 1);
+    assert.equal(summary.totals.streamFailureCount, 1);
+    assert.equal(summary.totals.transportErrorCount, 1);
+    assert.equal(summary.conditions[PROVIDER_HEALTH_CONDITIONS.MODEL_UNAVAILABLE], 1);
+    assert.equal(summary.conditions[PROVIDER_HEALTH_CONDITIONS.QUOTA_EXHAUSTED], 1);
+    assert.equal(summary.conditions[PROVIDER_HEALTH_CONDITIONS.POLICY_REFUSED], 1);
+
+    assert.deepEqual(summary.quota, {
+      exhaustedCount: 1,
+      rateLimited429Count: 0,
+      quotaClassCount: 1,
+      policyRefusedCount: 1,
+      retryAfterPresentCount: 1,
+      maxRetryAfterMs: 45000,
+    });
+    assert.equal(summary.modelAvailability.unavailableCount, 1);
+    assert.deepEqual(summary.streams, {
+      requests: 1,
+      completed: 0,
+      incomplete: 1,
+      completionRate: 0,
+      failureCount: 1,
+    });
+    assert.deepEqual(summary.latency, {
+      connect: { p50Ms: 10, p95Ms: 10, samples: 2 },
+      ttft: { p50Ms: 100, p95Ms: 300, samples: 2 },
+      duration: { p50Ms: 100, p95Ms: 200, samples: 2 },
+    });
+
+    assert.deepEqual(Object.keys(summary.byProvider), ["anthropic", "openai", "opencode"]);
+    assert.equal(summary.byProvider.openai.totals.requests, 3);
+    assert.equal(summary.byProvider.openai.conditions.ok, 1);
+    assert.equal(summary.byProvider.openai.conditions.stream_failure, 1);
+    assert.equal(summary.byProvider.openai.conditions.transport_error, 1);
+    assert.equal(summary.byProvider.opencode.conditions.model_unavailable, 1);
+    assert.equal(summary.byProvider.opencode.conditions.quota_exhausted, 1);
+    assert.equal(summary.byProvider.anthropic.conditions.policy_refused, 1);
+  });
+
+  it("is exposed on the dashboard view model without removing existing keys", () => {
+    const view = buildWarpMonitoringViewModel({ traces: records, now: () => 5000 });
+    assert.deepEqual(view.providerHealth, buildProviderHealthSummary(records));
+    assert.equal(view.opencode.totalRequests, 6);
+    assert.equal(view.opencode.modelUnavailableCount, 1);
+    assert.equal(view.opencode.quotaExhaustedCount, 1);
+    assert.equal(view.opencode.policyRefusedCount, 1);
+    assert.equal(view.opencode.streamFailureCount, 1);
+    assert.equal(view.opencode.latency.ttftP50Ms, 100);
+    assert.equal(view.opencode.streams.incomplete, 1);
+    assert.ok(Array.isArray(view.recentEvents));
+    assert.ok(view.pool);
+    assert.ok(Array.isArray(view.nodes));
+  });
+
+  it("returns safe empty provider health for malformed input and never leaks raw errors", () => {
+    const empty = buildProviderHealthSummary([null, {}, "bad", { prompt: "secret" }]);
+    assert.equal(empty.totals.requests, 0);
+    assert.equal(empty.latency.ttft.p50Ms, null);
+    assert.deepEqual(empty.byProvider, {});
+
+    const sensitive = buildProviderHealthSummary([
+      trace({
+        request_id: "secret",
+        provider: "Bearer sk-live-provider",
+        error_class: "Forbidden Bearer sk-live-error",
+        http_status: 403,
+        prompt: "TOP SECRET PROMPT",
+        authorization: "Bearer sk-live-auth",
+      }),
+    ]);
+    const serialized = JSON.stringify(sensitive);
+    for (const secret of ["TOP SECRET PROMPT", "sk-live-provider", "sk-live-error", "sk-live-auth", "authorization"]) {
+      assert.equal(serialized.includes(secret), false, `health summary leaked ${secret}`);
+    }
   });
 });

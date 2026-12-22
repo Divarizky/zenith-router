@@ -2,8 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   QUOTA_LATENCY_SENTINEL,
+  HEALTH_CONDITIONS,
   isParkedLatency,
   classifyTestResult,
+  classifyTestCondition,
   testModelHealth,
 } from "../src/services/modelHealth.js";
 import {
@@ -360,4 +362,108 @@ test("gatewayAuth / v1 - loopback dengan INTERNAL_PROBE_TOKEN lolos auth meski r
     { incoming: { socket: { remoteAddress: "192.168.1.100" } } }
   );
   assert.equal(resRemoteProbe.status, 401, "Internal probe dari non-loopback harus ditolak 401");
+});
+
+test("classifyTestCondition - membedakan model unavailable, quota, policy, stream, dan transport", () => {
+  assert.equal(classifyTestCondition({ status: 410, error: "Model retired" }), HEALTH_CONDITIONS.MODEL_UNAVAILABLE);
+  assert.equal(classifyTestResult({ status: 410, error: "Model retired" }), "dead");
+
+  assert.equal(classifyTestCondition({ status: 429, error: "FreeUsageLimitError" }), HEALTH_CONDITIONS.QUOTA_EXHAUSTED);
+  assert.equal(classifyTestResult({ status: 429, error: "FreeUsageLimitError" }), "quota");
+
+  assert.equal(classifyTestCondition({ status: 403, error: "Forbidden by policy" }), HEALTH_CONDITIONS.POLICY_REFUSED);
+  assert.equal(classifyTestResult({ status: 403, error: "Forbidden by policy" }), "dead");
+
+  assert.equal(classifyTestCondition({ error: "premature close: stream interrupted" }), HEALTH_CONDITIONS.STREAM_FAILURE);
+  assert.equal(classifyTestCondition({ transportError: true, error: "ECONNRESET" }), HEALTH_CONDITIONS.TRANSPORT_ERROR);
+  assert.equal(classifyTestCondition({ status: 404, error: "model_not_found" }), HEALTH_CONDITIONS.MODEL_UNAVAILABLE);
+});
+
+test("testModelHealth - mengekstrak Retry-After dan menandai kondisi stream/policy", async () => {
+  const quotaRes = await testModelHealth("opencode/model-x", {
+    fetch: async () => new Response(
+      JSON.stringify({ error: { message: "FreeUsageLimitError: free usage limit reached" } }),
+      { status: 429, headers: { "content-type": "application/json", "retry-after": "30" } },
+    ),
+  });
+  assert.equal(quotaRes.status, "quota");
+  assert.equal(quotaRes.condition, HEALTH_CONDITIONS.QUOTA_EXHAUSTED);
+  assert.equal(quotaRes.retryAfterMs, 30000);
+  assert.equal(quotaRes.latencyMs, QUOTA_LATENCY_SENTINEL);
+
+  const policyRes = await testModelHealth("openai/gpt-4o", {
+    fetch: async () => new Response(
+      JSON.stringify({ error: { message: "Access denied by upstream policy" } }),
+      { status: 403, headers: { "content-type": "application/json" } },
+    ),
+  });
+  assert.equal(policyRes.status, "dead");
+  assert.equal(policyRes.condition, HEALTH_CONDITIONS.POLICY_REFUSED);
+  assert.equal(policyRes.retryAfterMs, null);
+});
+
+test("testModelHealth - catalog deprecated ditandai model_unavailable tanpa probe jaringan", async () => {
+  let called = false;
+  const res = await testModelHealth("opencode/retired", {
+    catalogDeprecated: true,
+    fetch: async () => { called = true; return new Response("{}", { status: 200 }); },
+  });
+  assert.equal(called, false);
+  assert.equal(res.status, "dead");
+  assert.equal(res.condition, HEALTH_CONDITIONS.MODEL_UNAVAILABLE);
+  assert.equal(res.catalogDeprecated, true);
+  assert.equal(res.ok, false);
+});
+
+test("testModelHealth - forceProbe dengan respons 200 mengklasifikasikan active meski catalog deprecated", async () => {
+  let called = false;
+  const res = await testModelHealth("opencode/retired", {
+    catalogDeprecated: true,
+    forceProbe: true,
+    fetch: async () => {
+      called = true;
+      return new Response(JSON.stringify({ choices: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  });
+  assert.equal(called, true);
+  assert.equal(res.status, "active");
+  assert.equal(res.ok, true);
+  assert.equal(res.httpStatus, 200);
+  assert.equal(res.condition, HEALTH_CONDITIONS.ACTIVE);
+  assert.equal(res.catalogDeprecated, true);
+});
+
+test("testModelHealth - forceProbe dengan respons gagal mengklasifikasikan error aktual meski catalog deprecated", async () => {
+  let called = false;
+  const res = await testModelHealth("opencode/retired", {
+    catalogDeprecated: true,
+    forceProbe: true,
+    fetch: async () => {
+      called = true;
+      return new Response(
+        JSON.stringify({ error: { message: "Upstream service unavailable" } }),
+        { status: 503, headers: { "content-type": "application/json" } },
+      );
+    },
+  });
+  assert.equal(called, true);
+  assert.equal(res.status, "dead");
+  assert.equal(res.ok, false);
+  assert.equal(res.httpStatus, 503);
+  assert.equal(res.condition, HEALTH_CONDITIONS.UPSTREAM_ERROR);
+  assert.equal(res.catalogDeprecated, true);
+});
+
+test("classifyTestCondition - catalogDeprecated hanya menang jika forceProbe tidak true", () => {
+  assert.equal(
+    classifyTestCondition({ catalogDeprecated: true, status: 200, ok: true }),
+    HEALTH_CONDITIONS.MODEL_UNAVAILABLE,
+  );
+  assert.equal(
+    classifyTestCondition({ catalogDeprecated: true, forceProbe: true, status: 200, ok: true }),
+    HEALTH_CONDITIONS.ACTIVE,
+  );
 });

@@ -246,3 +246,87 @@ test("findPooledAcpSession sets matchedPrefixLen past matched assistant turn", a
   await releasePooledAcpClient(lease);
   await drainPool();
 });
+
+test("pooled session survives worker eviction with needsResume when resume/load is supported", async () => {
+  await setup();
+  const { findPooledAcpSession, rememberPooledAcpSession, hashPooledAcpValue } = await import("../src/services/antigravityAcp/pool.js");
+  let spawns = 0;
+  setAntigravityAcpPoolClientFactoryForTests(async () => {
+    spawns += 1;
+    return {
+      cwd: "/tmp",
+      initialize: async () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      }),
+      close() {},
+      onClose() { return () => {}; },
+    };
+  });
+
+  const lease1 = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 });
+  assert.equal(lease1.supportsSessionResume, true);
+  assert.equal(lease1.supportsSessionLoad, true);
+  const msg1 = { role: "user", content: "hi" };
+  const assistantMsg = { role: "assistant", content: "hello" };
+  const msg2 = { role: "user", content: "next" };
+  rememberPooledAcpSession(lease1.entry, {
+    key: "k-resume",
+    session: { sessionId: "sid-123" },
+    catalog: { models: [] },
+    clientSessionKey: "c-resume",
+    clientSessionSource: "header",
+    requestedModel: "gemini-3.8-flash",
+    requestedEffort: "none",
+    systemPromptHash: "sys",
+    messageHashes: [hashPooledAcpValue(msg1)],
+    assistantText: "hello",
+    assistantToolCalls: [],
+    assistantHash: hashPooledAcpValue(assistantMsg),
+  });
+
+  await releasePooledAcpClient(lease1, { error: new Error("worker died") });
+
+  const lease2 = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 });
+  assert.equal(spawns, 2);
+  const found = findPooledAcpSession(lease2.entry, {
+    clientSession: { key: "c-resume", source: "header" },
+    requestedModel: "gemini-3.8-flash",
+    requestedEffort: "none",
+    systemPromptHash: "sys",
+    messages: [msg1, assistantMsg, msg2],
+  });
+  assert.ok(found);
+  assert.equal(found.sessionId, "sid-123");
+  assert.equal(found.needsResume, true);
+
+  await releasePooledAcpClient(lease2);
+  await drainPool();
+
+  const lease3 = await acquirePooledAcpClient({ id: accountA, workerId: "worker-a" }, { generation: 1 });
+  const afterDrain = findPooledAcpSession(lease3.entry, {
+    clientSession: { key: "c-resume", source: "header" },
+    requestedModel: "gemini-3.8-flash",
+    requestedEffort: "none",
+    systemPromptHash: "sys",
+    messages: [msg1, assistantMsg, msg2],
+  });
+  assert.equal(afterDrain, null);
+  await releasePooledAcpClient(lease3);
+  await drainPool();
+});
+
+test("resumeAcpSession prefers resumeSession and falls back to loadSession", async () => {
+  const { resumeAcpSession } = await import("../src/services/antigravityAcp/session.js");
+  const calls = [];
+  const client = {
+    cwd: "/tmp",
+    resumeSession: async (params) => { calls.push(["resume", params.sessionId]); return { sessionId: params.sessionId, configOptions: [] }; },
+    loadSession: async (params) => { calls.push(["load", params.sessionId]); return { sessionId: params.sessionId, configOptions: [] }; },
+  };
+  const r1 = await resumeAcpSession(client, { sessionId: "s-1", supportsSessionResume: true, supportsSessionLoad: true });
+  assert.equal(r1.sessionId, "s-1");
+  const r2 = await resumeAcpSession(client, { sessionId: "s-2", supportsSessionResume: false, supportsSessionLoad: true });
+  assert.equal(r2.sessionId, "s-2");
+  assert.deepEqual(calls, [["resume", "s-1"], ["load", "s-2"]]);
+});

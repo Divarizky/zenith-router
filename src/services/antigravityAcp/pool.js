@@ -5,6 +5,7 @@ import { getAntigravityAcpWorker } from "./workers.js";
 import { getAntigravityAcpConfigGeneration } from "./profiles.js";
 
 const entries = new Map();
+const detachedSessions = new Map();
 const DEFAULT_IDLE_TTL = 10 * 60_000;
 const DEFAULT_MAX_AGE = 30 * 60_000;
 const DEFAULT_MAX_TURNS = 50;
@@ -35,11 +36,27 @@ async function fingerprint(worker) {
   } catch { return null; }
 }
 
-async function destroy(entry) {
+function snapshotSessionsForResume(entry) {
+  if (!entry?.sessions?.size || (!entry.supportsSessionResume && !entry.supportsSessionLoad)) {
+    return;
+  }
+  const saved = new Map();
+  for (const [sessionKey, session] of entry.sessions) {
+    const sid = session?.sessionId || session?.session?.sessionId;
+    if (sid) saved.set(sessionKey, { ...session, sessionId: sid, needsResume: true });
+  }
+  if (!saved.size) return;
+  while (saved.size > getMaxSessions()) saved.delete(saved.keys().next().value);
+  detachedSessions.set(entry.key, { fingerprint: entry.fingerprint, sessions: saved });
+}
+
+async function destroy(entry, { preserveSessions = true } = {}) {
   if (!entry || entry.closed) return;
   entry.closed = true;
   clearTimeout(entry.timer);
   entries.delete(entry.key);
+  if (preserveSessions) snapshotSessionsForResume(entry);
+  else detachedSessions.delete(entry.key);
   entry.sessions?.clear();
   try { entry.unsubscribeClose?.(); } catch {}
   try { await entry.client.close?.(); } catch {}
@@ -128,12 +145,18 @@ export function findPooledAcpSession(entry, { clientSession, requestedModel, req
 export function rememberPooledAcpSession(entry, session) {
   if (!entry?.sessions || !session?.key) return;
   entry.sessions.delete(session.key);
-  entry.sessions.set(session.key, { ...session, lastUsed: Date.now() });
+  entry.sessions.set(session.key, { ...session, sessionId: session.sessionId || session.session?.sessionId || null, needsResume: false, lastUsed: Date.now() });
   while (entry.sessions.size > getMaxSessions()) entry.sessions.delete(entry.sessions.keys().next().value);
 }
 
 export function invalidatePooledAcpSession(entry, key) {
-  if (entry?.sessions && key) entry.sessions.delete(key);
+  if (!key) return;
+  if (entry?.sessions) entry.sessions.delete(key);
+  const saved = entry?.key ? detachedSessions.get(entry.key) : null;
+  if (saved?.sessions) {
+    saved.sessions.delete(key);
+    if (!saved.sessions.size) detachedSessions.delete(entry.key);
+  }
 }
 
 function expire(entry) {
@@ -150,10 +173,14 @@ export async function acquirePooledAcpClient(profile, binding, { signal, createC
   const generation = binding?.generation ?? getAntigravityAcpConfigGeneration();
   const key = `${profile.id}:${profile.workerId}:${generation}`;
   const fingerprintValue = await fingerprint(worker);
-  await Promise.all([...entries.values()].filter((candidate) => candidate.key.startsWith(`${profile.id}:${profile.workerId}:`) && candidate.key !== key).map(destroy));
+  await Promise.all([...entries.values()].filter((candidate) => candidate.key.startsWith(`${profile.id}:${profile.workerId}:`) && candidate.key !== key).map((candidate) => destroy(candidate, { preserveSessions: false })));
+  for (const detachedKey of [...detachedSessions.keys()]) {
+    if (detachedKey.startsWith(`${profile.id}:${profile.workerId}:`) && detachedKey !== key) detachedSessions.delete(detachedKey);
+  }
   let entry = entries.get(key);
   if (entry && (entry.factory !== createClient || entry.fingerprint !== fingerprintValue || Date.now() - entry.created >= getMaxAge() || entry.turns >= getMaxTurns())) {
-    await destroy(entry); entry = null;
+    const preserveSessions = entry.fingerprint === fingerprintValue && entry.factory === createClient;
+    await destroy(entry, { preserveSessions }); entry = null;
   }
   if (entry?.busy) throw Object.assign(new Error("ACP worker already leased"), { code: "ACP_POOL_BUSY" });
   if (entry && Date.now() - entry.lastUsed > getIdleTtl()) { await destroy(entry); entry = null; }
@@ -161,20 +188,31 @@ export async function acquirePooledAcpClient(profile, binding, { signal, createC
     if (!createClient) throw Object.assign(new Error("ACP worker factory unavailable"), { code: "ACP_LOCAL_UNAVAILABLE" });
     const client = await createClient(profile.workerId, { signal });
     let supportsSystemPromptAppend = false;
+    let supportsSessionResume = false;
+    let supportsSessionLoad = false;
     let promptCapabilities;
     try {
       const initialized = await client.initialize({ protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "zenith-router", version: "1" } });
       if (initialized?.protocolVersion !== 1) throw Object.assign(new Error("ACP protocol version mismatch"), { code: "ACP_PROTOCOL_VERSION" });
-      supportsSystemPromptAppend = initialized?.agentCapabilities?._meta?.antigravity?.systemPrompt?.append === true;
-      promptCapabilities = initialized?.agentCapabilities?.promptCapabilities;
+      const caps = initialized?.agentCapabilities || {};
+      supportsSystemPromptAppend = caps?._meta?.antigravity?.systemPrompt?.append === true;
+      supportsSessionResume = Boolean(caps?.sessionCapabilities?.resume || caps?.session_capabilities?.resume);
+      supportsSessionLoad = caps?.loadSession === true || caps?.load_session === true;
+      promptCapabilities = caps?.promptCapabilities;
     } catch (error) { await client.close?.(); throw error; }
-    entry = { key, client, factory: createClient, supportsSystemPromptAppend, promptCapabilities, fingerprint: fingerprintValue, created: Date.now(), lastUsed: Date.now(), turns: 0, busy: false, closed: false, timer: null, unsubscribeClose: null, sessions: new Map() };
+    const restoredSessions = new Map();
+    const saved = detachedSessions.get(key);
+    if (saved && saved.fingerprint === fingerprintValue && (supportsSessionResume || supportsSessionLoad)) {
+      for (const [sessionKey, session] of saved.sessions) restoredSessions.set(sessionKey, { ...session, needsResume: true });
+    }
+    detachedSessions.delete(key);
+    entry = { key, client, factory: createClient, supportsSystemPromptAppend, supportsSessionResume, supportsSessionLoad, promptCapabilities, fingerprint: fingerprintValue, created: Date.now(), lastUsed: Date.now(), turns: 0, busy: false, closed: false, timer: null, unsubscribeClose: null, sessions: restoredSessions };
     entry.unsubscribeClose = client.onClose?.(() => { if (!entry.closed) void destroy(entry); }) || null;
     entries.set(key, entry);
   }
   entry.busy = true;
   clearTimeout(entry.timer);
-  return { client: entry.client, entry, initialized: true, supportsSystemPromptAppend: Boolean(entry.supportsSystemPromptAppend), promptCapabilities: entry.promptCapabilities, released: false };
+  return { client: entry.client, entry, initialized: true, supportsSystemPromptAppend: Boolean(entry.supportsSystemPromptAppend), supportsSessionResume: Boolean(entry.supportsSessionResume), supportsSessionLoad: Boolean(entry.supportsSessionLoad), promptCapabilities: entry.promptCapabilities, released: false };
 }
 
 export async function releasePooledAcpClient(lease, { error = null, promptDispatched = false, aborted = false } = {}) {
@@ -189,7 +227,10 @@ export async function releasePooledAcpClient(lease, { error = null, promptDispat
 }
 
 export async function drainPool(accountId = null) {
-  await Promise.all([...entries.values()].filter((entry) => accountId === null || entry.key.startsWith(`${accountId}:`)).map(destroy));
+  for (const detachedKey of [...detachedSessions.keys()]) {
+    if (accountId === null || detachedKey.startsWith(`${accountId}:`)) detachedSessions.delete(detachedKey);
+  }
+  await Promise.all([...entries.values()].filter((entry) => accountId === null || entry.key.startsWith(`${accountId}:`)).map((entry) => destroy(entry, { preserveSessions: false })));
 }
 
 export function setAntigravityAcpPoolClientFactoryForTests(create) { factory = typeof create === "function" ? create : null; }

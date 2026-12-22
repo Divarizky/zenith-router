@@ -42,6 +42,43 @@ export async function openAcpSession(
   return { ...session, promptCapabilities: negotiatedPromptCapabilities };
 }
 
+/** Resume or load an existing ACP session on a fresh worker process. */
+export async function resumeAcpSession(
+  client,
+  {
+    sessionId,
+    signal,
+    binding,
+    isBindingCurrent = () => true,
+    supportsSessionResume = false,
+    supportsSessionLoad = false,
+    promptCapabilities = undefined,
+  } = {},
+) {
+  const check = () => {
+    if (signal?.aborted) throw Object.assign(new Error("ACP operation aborted"), { code: "ABORT_ERR" });
+    if (!isBindingCurrent(binding)) throw Object.assign(new Error("ACP binding changed"), { code: "ACP_BINDING_CHANGED" });
+  };
+  check();
+  if (typeof sessionId !== "string" || !sessionId) {
+    throw Object.assign(new Error("Invalid ACP session ID"), { code: "ACP_PROTOCOL_ERROR" });
+  }
+  const params = { sessionId, cwd: client.cwd, mcpServers: [] };
+  let session;
+  if (supportsSessionResume && typeof client.resumeSession === "function") {
+    session = await client.resumeSession(params);
+  } else if (supportsSessionLoad && typeof client.loadSession === "function") {
+    session = await client.loadSession(params);
+  } else {
+    throw Object.assign(new Error("ACP session resume unsupported"), { code: "ACP_RESUME_UNSUPPORTED" });
+  }
+  check();
+  if (!session || (session.sessionId && session.sessionId !== sessionId)) {
+    throw Object.assign(new Error("Invalid resumed ACP session"), { code: "ACP_PROTOCOL_ERROR" });
+  }
+  return { ...session, sessionId: session.sessionId || sessionId, promptCapabilities };
+}
+
 /** Select the requested model and, when dynamically exposed, its thinking level. */
 export async function selectModel(client, session, catalog, resolved) {
   const { entry, level } = resolved;

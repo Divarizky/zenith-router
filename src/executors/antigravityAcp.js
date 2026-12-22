@@ -11,7 +11,7 @@ import {
   learnAntigravityAcpModelThinking,
 } from "../services/antigravityAcp/catalog.js";
 import { normalizeEffort } from "../services/antigravityAcp/thinking.js";
-import { openAcpSession, selectModel } from "../services/antigravityAcp/session.js";
+import { openAcpSession, resumeAcpSession, selectModel } from "../services/antigravityAcp/session.js";
 import { mapStopReason, createTurnCollector, parseZenithToolCalls, createToolCallStreamParser, stripLeakedToolResults, mapAcpUsage } from "../services/antigravityAcp/response.js";
 import { bucketForModel } from "../services/antigravityAcp/buckets.js";
 import { maybeAutoSwitchOnLimit, getActiveAntigravityAcpAccountId } from "../services/antigravityAcp/policy.js";
@@ -538,6 +538,31 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
         ? findPooledAcpSession(poolLease.entry, { clientSession, requestedModel, requestedEffort, systemPromptHash, messages: body.messages })
         : null;
       let session = cachedSession?.session;
+      let resumedFromDetached = false;
+      if (cachedSession?.needsResume && (poolLease?.supportsSessionResume || poolLease?.supportsSessionLoad)) {
+        try {
+          session = await resumeAcpSession(client, {
+            sessionId: cachedSession.sessionId || cachedSession.session?.sessionId,
+            signal,
+            binding,
+            isBindingCurrent: isAntigravityAcpBindingCurrent,
+            supportsSessionResume: Boolean(poolLease?.supportsSessionResume),
+            supportsSessionLoad: Boolean(poolLease?.supportsSessionLoad),
+            promptCapabilities: poolLease?.promptCapabilities,
+          });
+          resumedFromDetached = true;
+        } catch (resumeErr) {
+          if (resumeErr?.code === "ABORT_ERR" || resumeErr?.code === "ACP_BINDING_CHANGED") throw resumeErr;
+          console.warn(`[acp] session resume failed (model=${requestedModel}, code=${resumeErr?.code || "unknown"}); falling back to session/new`);
+          invalidatePooledAcpSession(poolLease.entry, cachedSession.key);
+          cachedSession = null;
+          session = null;
+        }
+      } else if (cachedSession?.needsResume) {
+        invalidatePooledAcpSession(poolLease.entry, cachedSession.key);
+        cachedSession = null;
+        session = null;
+      }
       if (!session) session = await openAcpSession(client, {
         signal,
         binding,
@@ -555,7 +580,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
         return openAiError("ACP worker returned an invalid session", "upstream_error", "acp_protocol_error", 502);
       }
       // Refresh this account's catalog from the live session, then require the requested model. No silent default.
-      const catalog = cachedSession?.catalog || recordAntigravityAcpAccountCatalog(profile.id, session) || parseSessionModelCatalog(session);
+      const catalog = (!resumedFromDetached && cachedSession?.catalog) || recordAntigravityAcpAccountCatalog(profile.id, session) || parseSessionModelCatalog(session);
       if (!catalog || (catalog.method !== "config_option" && !catalog.models.length)) {
         setStatus("ready");
         return openAiError("ACP worker did not report a model catalog; the requested model cannot be selected", "upstream_error", "acp_model_catalog_unavailable", 502);
@@ -576,8 +601,9 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
       }
 
       let selectResult = null;
-      if (!cachedSession) selectResult = await selectModel(client, session, catalog, resolvedLive);
-      if (!cachedSession && catalog.method === "config_option" && Array.isArray(selectResult?.configOptions)) {
+      const needsModelSelect = !cachedSession || resumedFromDetached;
+      if (needsModelSelect) selectResult = await selectModel(client, session, catalog, resolvedLive);
+      if (needsModelSelect && catalog.method === "config_option" && Array.isArray(selectResult?.configOptions)) {
         const opt = selectResult.configOptions.find((o) => o?.id === catalog.configId);
         const expectedVal = selectResult.selectedModelValue || (level && entry.variants?.[level]) || entry.id;
         if (opt && opt.currentValue !== undefined && opt.currentValue !== expectedVal) {

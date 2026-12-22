@@ -277,6 +277,18 @@ describe('ConcurrencyControl cancellation propagation', () => {
     );
     assert.equal(limiter.snapshot('p').active, 0);
   });
+
+  it('run() rejects promptly on abort even when the task ignores its signal', async () => {
+    const limiter = new ConcurrencyControl({ providers: { p: { maxConcurrency: 1 } } });
+    const controller = new AbortController();
+    const reason = new Error('client went away');
+    const runPromise = limiter.run('p', () => new Promise(() => {}), {
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(reason), 10);
+    await assert.rejects(runPromise, (error) => error === reason);
+    assert.equal(limiter.snapshot('p').active, 0);
+  });
 });
 
 describe('ConcurrencyControl cooldown registry', () => {
@@ -553,6 +565,81 @@ describe('ConcurrencyControl retry budget', () => {
     );
     assert.equal(value, 'done');
     assert.equal(attempts, 3);
+    assert.equal(limiter.snapshot('p').active, 0);
+  });
+
+  it('runWithRetry honors Retry-After from an error before retrying', async () => {
+    const limiter = new ConcurrencyControl({
+      providers: { p: { retryBudget: { maxRetries: 2, windowMs: 5_000 } } },
+    });
+    let attempts = 0;
+    const startedAt = Date.now();
+    const value = await limiter.runWithRetry(
+      'p',
+      async () => {
+        attempts++;
+        if (attempts === 1) {
+          const limited = Object.assign(new Error('rate limited'), { status: 429 });
+          limited.headers = { 'Retry-After': '0.04' };
+          throw limited;
+        }
+        return 'ok';
+      },
+      { maxAttempts: 2 },
+    );
+    assert.equal(value, 'ok');
+    assert.equal(attempts, 2);
+    assert.ok(Date.now() - startedAt >= 30, 'retry must not start before Retry-After elapsed');
+  });
+
+  it('runWithRetry bounds total elapsed time and stops before an unaffordable retry delay', async () => {
+    const limiter = new ConcurrencyControl({
+      providers: { p: { retryBudget: { maxRetries: 5, windowMs: 5_000 } } },
+    });
+    let attempts = 0;
+    const startedAt = Date.now();
+    await assert.rejects(
+      limiter.runWithRetry(
+        'p',
+        async () => {
+          attempts++;
+          throw new Error('transient');
+        },
+        { maxAttempts: 5, retryDelayMs: 500, timeoutMs: 40 },
+      ),
+      (error) => {
+        assert.ok(error instanceof ConcurrencyControlError);
+        assert.equal(error.code, CONCURRENCY_ERROR_CODES.DEADLINE_EXCEEDED);
+        assert.equal(error.cause.message, 'transient');
+        return true;
+      },
+    );
+    assert.equal(attempts, 1);
+    assert.ok(Date.now() - startedAt < 300, 'must not wait out a retry delay past the deadline');
+    assert.equal(limiter.snapshot('p').active, 0);
+  });
+
+  it('runWithRetry aborts an in-flight attempt at the deadline and releases its slot', async () => {
+    const limiter = new ConcurrencyControl({
+      providers: { p: { retryBudget: { maxRetries: 5, windowMs: 5_000 } } },
+    });
+    const startedAt = Date.now();
+    await assert.rejects(
+      limiter.runWithRetry(
+        'p',
+        ({ signal }) =>
+          new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          }),
+        { maxAttempts: 3, timeoutMs: 30 },
+      ),
+      (error) => {
+        assert.ok(error instanceof ConcurrencyControlError);
+        assert.equal(error.code, CONCURRENCY_ERROR_CODES.DEADLINE_EXCEEDED);
+        return true;
+      },
+    );
+    assert.ok(Date.now() - startedAt < 300);
     assert.equal(limiter.snapshot('p').active, 0);
   });
 });

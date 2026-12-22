@@ -23,6 +23,52 @@ function transportErrorCode(err) {
   return err.cause?.code || err.code || null;
 }
 
+function budgetRemainingMs(budget) {
+  if (!budget || typeof budget.remainingTimeMs !== "function") return Infinity;
+  const remaining = budget.remainingTimeMs();
+  return typeof remaining === "number" && Number.isFinite(remaining) ? remaining : 0;
+}
+
+function abortReason(signal) {
+  if (signal?.reason) return signal.reason;
+  const error = new Error("The operation was aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+// A fetch implementation may ignore the AbortSignal (custom transports, mocks).
+// Racing against the signal guarantees cancellation returns promptly instead of
+// waiting for a socket that never settles.
+function raceWithAbort(promise, signal) {
+  const observed = Promise.resolve(promise);
+  if (signal?.aborted) {
+    // Still observe the fetch promise so an immediate rejection is not unhandled.
+    observed.catch(() => {});
+    return Promise.reject(abortReason(signal));
+  }
+  return new Promise((resolve, reject) => {
+    if (!signal) {
+      observed.then(resolve, reject);
+      return;
+    }
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      reject(abortReason(signal));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    observed.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 function hostOf(url) {
   try {
     return new URL(url).host;
@@ -125,16 +171,38 @@ export class BaseExecutor {
     // A stream body is consumed by the first attempt, so only buffered bodies can be sent twice.
     const isReplayable = body === undefined || body === null || typeof body === "string";
 
+    const overallDeadlineAt =
+      Number.isFinite(headersTimeout) && headersTimeout > 0 ? Date.now() + headersTimeout : null;
+
     let response;
     for (let attempt = 1; ; attempt++) {
+      const remainingBudgetMs = budgetRemainingMs(dispatchBudget);
+      const remainingDeadlineMs =
+        overallDeadlineAt === null ? Infinity : overallDeadlineAt - Date.now();
+      const attemptTimeoutMs = Math.max(1, Math.min(headersTimeout, remainingBudgetMs, remainingDeadlineMs));
+      if (remainingDeadlineMs <= 0 || remainingBudgetMs <= 0) {
+        detachClientSignal();
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: `Upstream request deadline exceeded after ${headersTimeout}ms`,
+              type: "timeout_error",
+              code: "gateway_timeout",
+            },
+          }),
+          { status: 504, headers: { "Content-Type": "application/json" } }
+        );
+      }
+
       let headersTimedOut = false;
       const headersTimer = setTimeout(() => {
         headersTimedOut = true;
-        abort(timeoutError(`Upstream did not respond within ${headersTimeout}ms`));
-      }, headersTimeout);
+        abort(timeoutError(`Upstream did not respond within ${attemptTimeoutMs}ms`));
+      }, attemptTimeoutMs);
 
       try {
-        response = proxyUrl ? await this.proxyFetchFn(url, init, proxyUrl) : await this.fetchFn(url, init);
+        const pending = proxyUrl ? this.proxyFetchFn(url, init, proxyUrl) : this.fetchFn(url, init);
+        response = await raceWithAbort(pending, controller.signal);
         break;
       } catch (err) {
         // The client hung up, so no account should be penalised for a request nobody awaits.
@@ -167,9 +235,13 @@ export class BaseExecutor {
         }
 
         const code = transportErrorCode(err);
-        // Retry hanya bila masih ada anggaran dispatch bersama untuk request ini.
+        // Retry hanya bila masih ada anggaran dispatch dan waktu tersisa untuk request ini.
         const budgetLeft = dispatchBudget ? dispatchBudget.remaining() > 0 : true;
-        if (attempt < TRANSPORT_ATTEMPTS && isReplayable && TRANSPORT_RETRY_CODES.has(code) && budgetLeft) {
+        const timeLeft =
+          budgetRemainingMs(dispatchBudget) > 0 &&
+          (overallDeadlineAt === null || overallDeadlineAt > Date.now()) &&
+          !signal?.aborted;
+        if (attempt < TRANSPORT_ATTEMPTS && isReplayable && TRANSPORT_RETRY_CODES.has(code) && budgetLeft && timeLeft) {
           dispatchBudget?.spend();
           logQuiet(`[UPSTREAM] ${code} on ${hostOf(url)}, retrying once on a new connection`, "warn");
           continue;

@@ -215,3 +215,37 @@ test("does not duplicate prior text blocks when hasImages is true in multi-turn 
   assert.equal(textBlocks.filter((t) => t.includes("Earlier unique text")).length, 1);
   assert.equal(result.promptBlocks.some((b) => b.type === "image"), true);
 });
+
+test("shrinks older tool_result turns before omitting earlier conversation turns", () => {
+  const prev = process.env.ZENITH_AGY_MAX_HISTORY_CHARS;
+  try {
+    process.env.ZENITH_AGY_MAX_HISTORY_CHARS = "2000";
+    const bigOldTool = "OLD_TOOL_HEAD_" + "x".repeat(3000) + "_OLD_TOOL_TAIL";
+    const recentTool = "RECENT_TOOL_" + "y".repeat(400);
+    const result = normalizeAcpChatRequest({
+      model: "gemini-3.8-flash",
+      messages: [
+        { role: "user", content: "EARLIER_USER_ANCHOR" },
+        { role: "assistant", content: "", tool_calls: [{ id: "tc1", type: "function", function: { name: "shell", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "tc1", content: bigOldTool },
+        { role: "assistant", content: "turn-2" },
+        { role: "user", content: "turn-3" },
+        { role: "assistant", content: "turn-4" },
+        { role: "user", content: "turn-5" },
+        { role: "tool", tool_call_id: "tc2", content: recentTool },
+        { role: "user", content: "FINAL_ASK" },
+      ],
+    });
+    assert.equal(result.ok, true);
+    assert.doesNotMatch(result.promptText, /omitted \d+ earlier turns/);
+    assert.match(result.promptText, /EARLIER_USER_ANCHOR/);
+    assert.match(result.promptText, /\[\.\.\.trimmed \d+ chars of older tool output\.\.\.\]/);
+    assert.match(result.promptText, /OLD_TOOL_HEAD_/);
+    assert.match(result.promptText, /_OLD_TOOL_TAIL/);
+    assert.match(result.promptText, new RegExp(recentTool));
+    assert.match(result.promptText, /FINAL_ASK/);
+  } finally {
+    if (prev === undefined) delete process.env.ZENITH_AGY_MAX_HISTORY_CHARS;
+    else process.env.ZENITH_AGY_MAX_HISTORY_CHARS = prev;
+  }
+});

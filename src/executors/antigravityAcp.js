@@ -346,8 +346,8 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
             const truncated = ["max_tokens", "max_turn_requests"].includes(result?.stopReason);
             if (!truncated && toolCallCount === 0 && (malformedToolCall || (sawNativeToolCall && !emittedMessageText))) {
               if (malformedToolCall) console.warn(`[acp] malformed tool call after corrective prompt (stream, model=${body.model})`);
+              if (sessionCache) invalidatePooledAcpSession(sessionCache.entry, sessionCache.key);
               finishError(malformedToolCall ? "acp_malformed_tool_call" : "acp_empty_tool_turn", malformedToolCall ? "ACP returned a malformed tool call after the corrective prompt" : "ACP returned an empty native-tool turn after the corrective prompt");
-              turnError = Object.assign(new Error(malformedToolCall ? "ACP malformed tool call" : "ACP empty native-tool turn"), { code: malformedToolCall ? "acp_malformed_tool_call" : "acp_empty_tool_turn" });
               return;
             }
           }
@@ -390,6 +390,9 @@ function createStreamingResponse({ client, sessionId, body, signal, accountId, a
           finish(`${sseFrame({ id, object: "chat.completion.chunk", created, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}${usageChunk}data: [DONE]\n\n`);
         } catch (error) {
           turnError = error;
+          const errCode = typeof error?.code === "string" && error.code ? error.code : "unknown";
+          const errName = typeof error?.name === "string" && error.name ? error.name : "Error";
+          console.warn(`[acp] stream worker error (model=${body.model}, code=${errCode}, name=${errName}, promptDispatched=${promptDispatched}, aborted=${Boolean(signal?.aborted || consumerCancelled)})`);
           if (!consumerCancelled && !settled) {
             finishError(signal?.aborted ? "acp_turn_cancelled" : "acp_outcome_unknown", signal?.aborted ? "ACP turn was cancelled" : "ACP worker request failed; no replay was attempted");
           }
@@ -686,7 +689,7 @@ export async function executeAntigravityAcp({ body, signal, clientSession = null
     const delta = normalizeAcpChatRequest(deltaBody);
     if (!delta.ok) {
       invalidatePooledAcpSession(ready.poolLease.entry, ready.sessionCache.key);
-      await ready.release({ error: true });
+      await ready.release({ error: null });
       releaseTopologyOnce();
       return openAiError(delta.message, delta.type, delta.code, delta.status);
     }

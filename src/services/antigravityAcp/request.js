@@ -12,14 +12,32 @@ function getMaxHistoryChars() {
   return parsed;
 }
 
+const OLD_TOOL_RESULT_KEEP_RECENT_TURNS = 4;
+const OLD_TOOL_RESULT_MAX_CHARS = 800;
+
+function shrinkOldToolResultTurn(turn) {
+  const match = /^((?:tool_result:\n)?<zenith_tool_result\b[^>]*>)([\s\S]*)(<\/zenith_tool_result>)$/.exec(turn);
+  if (!match) return turn;
+  const [, prefix, body, suffix] = match;
+  if (body.length <= OLD_TOOL_RESULT_MAX_CHARS) return turn;
+  const head = Math.floor(OLD_TOOL_RESULT_MAX_CHARS * 0.6);
+  const tail = Math.floor(OLD_TOOL_RESULT_MAX_CHARS * 0.3);
+  const omitted = body.length - head - tail;
+  return `${prefix}${body.slice(0, head)}\n[...trimmed ${omitted} chars of older tool output...]\n${body.slice(-tail)}${suffix}`;
+}
+
 function buildBoundedHistoryText(historyTurns, maxHistoryChars) {
   if (!historyTurns.length) return "";
   const fullHistory = historyTurns.join("\n\n");
   if (fullHistory.length <= maxHistoryChars) return fullHistory;
+  const cutoff = Math.max(0, historyTurns.length - OLD_TOOL_RESULT_KEEP_RECENT_TURNS);
+  const compactedTurns = historyTurns.map((turn, index) => (index < cutoff ? shrinkOldToolResultTurn(turn) : turn));
+  const compactedHistory = compactedTurns.join("\n\n");
+  if (compactedHistory.length <= maxHistoryChars) return compactedHistory;
   const kept = [];
   let usedChars = 0;
-  for (let i = historyTurns.length - 1; i >= 0; i -= 1) {
-    const turn = historyTurns[i];
+  for (let i = compactedTurns.length - 1; i >= 0; i -= 1) {
+    const turn = compactedTurns[i];
     if (kept.length === 0) {
       if (turn.length > maxHistoryChars) {
         kept.unshift(truncateText(turn, maxHistoryChars));

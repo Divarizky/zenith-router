@@ -5,10 +5,22 @@ import { getAntigravityAcpWorker } from "./workers.js";
 import { getAntigravityAcpConfigGeneration } from "./profiles.js";
 
 const entries = new Map();
-const IDLE_TTL = 10 * 60_000;
-const MAX_AGE = 30 * 60_000;
-const MAX_TURNS = 50;
-const MAX_SESSIONS = 20;
+const DEFAULT_IDLE_TTL = 10 * 60_000;
+const DEFAULT_MAX_AGE = 30 * 60_000;
+const DEFAULT_MAX_TURNS = 50;
+const DEFAULT_MAX_SESSIONS = 20;
+
+function parsePositiveIntEnv(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+const getIdleTtl = () => parsePositiveIntEnv("ZENITH_AGY_POOL_IDLE_TTL_MS", DEFAULT_IDLE_TTL);
+const getMaxAge = () => parsePositiveIntEnv("ZENITH_AGY_POOL_MAX_AGE_MS", DEFAULT_MAX_AGE);
+const getMaxTurns = () => parsePositiveIntEnv("ZENITH_AGY_POOL_MAX_TURNS", DEFAULT_MAX_TURNS);
+const getMaxSessions = () => parsePositiveIntEnv("ZENITH_AGY_POOL_MAX_SESSIONS", DEFAULT_MAX_SESSIONS);
 let factory = null;
 
 export function isAntigravityAcpPoolEnabled() {
@@ -117,7 +129,7 @@ export function rememberPooledAcpSession(entry, session) {
   if (!entry?.sessions || !session?.key) return;
   entry.sessions.delete(session.key);
   entry.sessions.set(session.key, { ...session, lastUsed: Date.now() });
-  while (entry.sessions.size > MAX_SESSIONS) entry.sessions.delete(entry.sessions.keys().next().value);
+  while (entry.sessions.size > getMaxSessions()) entry.sessions.delete(entry.sessions.keys().next().value);
 }
 
 export function invalidatePooledAcpSession(entry, key) {
@@ -126,7 +138,7 @@ export function invalidatePooledAcpSession(entry, key) {
 
 function expire(entry) {
   clearTimeout(entry.timer);
-  entry.timer = setTimeout(() => { if (!entry.busy) void destroy(entry); }, IDLE_TTL);
+  entry.timer = setTimeout(() => { if (!entry.busy) void destroy(entry); }, getIdleTtl());
   entry.timer.unref?.();
 }
 
@@ -140,11 +152,11 @@ export async function acquirePooledAcpClient(profile, binding, { signal, createC
   const fingerprintValue = await fingerprint(worker);
   await Promise.all([...entries.values()].filter((candidate) => candidate.key.startsWith(`${profile.id}:${profile.workerId}:`) && candidate.key !== key).map(destroy));
   let entry = entries.get(key);
-  if (entry && (entry.factory !== createClient || entry.fingerprint !== fingerprintValue || Date.now() - entry.created >= MAX_AGE || entry.turns >= MAX_TURNS)) {
+  if (entry && (entry.factory !== createClient || entry.fingerprint !== fingerprintValue || Date.now() - entry.created >= getMaxAge() || entry.turns >= getMaxTurns())) {
     await destroy(entry); entry = null;
   }
   if (entry?.busy) throw Object.assign(new Error("ACP worker already leased"), { code: "ACP_POOL_BUSY" });
-  if (entry && Date.now() - entry.lastUsed > IDLE_TTL) { await destroy(entry); entry = null; }
+  if (entry && Date.now() - entry.lastUsed > getIdleTtl()) { await destroy(entry); entry = null; }
   if (!entry) {
     if (!createClient) throw Object.assign(new Error("ACP worker factory unavailable"), { code: "ACP_LOCAL_UNAVAILABLE" });
     const client = await createClient(profile.workerId, { signal });
@@ -172,7 +184,7 @@ export async function releasePooledAcpClient(lease, { error = null, promptDispat
   entry.turns++;
   entry.busy = false;
   entry.lastUsed = Date.now();
-  if (error || aborted || promptDispatched && error || entry.turns >= MAX_TURNS || Date.now() - entry.created >= MAX_AGE) await destroy(entry);
+  if (error || aborted || promptDispatched && error || entry.turns >= getMaxTurns() || Date.now() - entry.created >= getMaxAge()) await destroy(entry);
   else expire(entry);
 }
 

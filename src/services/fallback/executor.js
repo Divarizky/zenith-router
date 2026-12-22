@@ -274,6 +274,16 @@ export async function executeWithFallback({
   // x-session-id. It is never sent upstream and never reaches the executor.
   const pinScope = sessionApiKeyId ? `${PIN_SCOPE_CLIENT}:${sessionApiKeyId}` : PIN_SCOPE_CLIENT;
   const pin = pinnable ? { providerId: provider.id, sessionKey, model: modelId, scope: pinScope } : null;
+  const rotationOptions = pinnable
+    ? { sessionKey, sessionScope: pinScope, model: modelId }
+    : null;
+  const rememberProxyLane = (entry) => {
+    if (!pinnable || !entry) return;
+    const laneKey = entry.id !== null && entry.id !== undefined ? entry.id : entry.url;
+    if (laneKey !== null && laneKey !== undefined) {
+      sessionPins.setLane(provider.id, sessionKey, laneKey, modelId, pinScope);
+    }
+  };
   // provider tanpa akun atau provider noAuth dilayani koneksi virtual / rotasi pool.
   // Saat strategi rotasi aktif dan ada proxy aktif, satu request mencoba sampai
   // tiga proxy berbeda; proxy yang gagal dilewati ke berikutnya dalam request
@@ -287,8 +297,16 @@ export async function executeWithFallback({
   const scopedPolicy = provider.id === "opencode" && (requireProxy || egressPolicy === "prefer");
   const rotationStrategy = getProxyRotationStrategy(provider.id);
   const rotationEntries = scopedPolicy
-    ? planProxyRotationEntries(provider.id, rotationStrategy === "random" ? "random" : "round_robin", getOpencodeScopedPoolIds())
-    : egressPolicy !== "direct" && shouldUseRotation ? planProxyRotationEntries(provider.id, rotationStrategy) : [];
+    ? planProxyRotationEntries(
+        provider.id,
+        rotationStrategy === "random" ? "random" : "round_robin",
+        getOpencodeScopedPoolIds(),
+        Date.now(),
+        rotationOptions
+      )
+    : egressPolicy !== "direct" && shouldUseRotation
+      ? planProxyRotationEntries(provider.id, rotationStrategy, null, Date.now(), rotationOptions)
+      : [];
   if (egressPolicy === "prefer" && rotationEntries.length === 0) captureLine("[EGRESS] provider=opencode policy=prefer fallback=direct");
   if (scopedPolicy && requireProxy && rotationEntries.length === 0) {
     return { ok: false, response: new Response(JSON.stringify({ error: { code: "proxy_required", message: "OpenCode requires an active scoped proxy." } }), { status: 503, headers: { "content-type": "application/json" } }) };
@@ -468,6 +486,7 @@ export async function executeWithFallback({
     if (res.ok) {
       clearStrikes(connection, modelId);
       if (pinnable && connection?.id) sessionPins.set(provider.id, sessionKey, connection.id, modelId, pinScope);
+      rememberProxyLane(proxyEntry);
       let midstreamFailed = false;
       const observedRes =
         stream && provider.id === "opencode" && (proxyEntry?.rotate_url || extractWarpNode(proxyEntry))
@@ -714,6 +733,7 @@ export async function executeWithFallback({
           // Same pin rule as the main path: the session follows the account that served it,
           // including an account that only answered after an OAuth refresh.
           if (pinnable && connection?.id) sessionPins.set(provider.id, sessionKey, connection.id, modelId, pinScope);
+          rememberProxyLane(proxyEntry);
           return { ok: true, upstreamRes: attachSlotRelease(res, releaseSlot), connection, proxyEntry };
         }
         if (releaseSlot) {
@@ -826,8 +846,14 @@ export async function executeWithFallback({
           }
           if (signal?.aborted) return { ok: false, response: lastFailureResponse };
           const replanned = scopedPolicy
-            ? planProxyRotationEntries(provider.id, rotationStrategy === "random" ? "random" : "round_robin", getOpencodeScopedPoolIds())
-            : planProxyRotationEntries(provider.id, rotationStrategy);
+            ? planProxyRotationEntries(
+                provider.id,
+                rotationStrategy === "random" ? "random" : "round_robin",
+                getOpencodeScopedPoolIds(),
+                Date.now(),
+                rotationOptions
+              )
+            : planProxyRotationEntries(provider.id, rotationStrategy, null, Date.now(), rotationOptions);
           if (replanned.length > 0 && dispatchBudget.remaining() > 0 && dispatchBudget.remainingTimeMs() > 0) {
             currentEntries = replanned;
             continue;

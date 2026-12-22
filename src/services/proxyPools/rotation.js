@@ -1,8 +1,10 @@
 import { getProxyPools } from "../../db/index.js";
 import { getSetting, setSetting } from "../settings.js";
 import { getOpencodeGateState } from "../opencodeGate.js";
+import { sessionPins, PIN_SCOPE_CLIENT } from "../sessionPin.js";
 import { validateProxyAddress } from "./validation.js";
-import { getProxyPoolExhaustedUntil, isProxyPoolExhausted } from "./signals.js";
+import { getProxyPoolExhaustedUntil, isProxyPoolExhausted, extractWarpNode } from "./signals.js";
+import { getWarpPoolReadiness } from "./warpReadiness.js";
 
 const ROT_FIELD = "rotate_" + "token";
 
@@ -18,10 +20,12 @@ export const PROXY_ROTATION_MAX_ATTEMPTS = 3;
  * proxy pertama setelah restart tidak merugikan.
  */
 const proxyRotationCursors = new Map();
+const warpFairTieCounters = new Map();
 
 /** Lupa semua posisi rotasi (hook tes dan reset manual). */
 export function resetProxyRotation() {
   proxyRotationCursors.clear();
+  warpFairTieCounters.clear();
 }
 
 /**
@@ -39,6 +43,83 @@ export function setProxyRotationStrategy(providerId, strategy) {
   return safe;
 }
 
+function isPoolAvailableForPlan(pool, providerId, now) {
+  if (isProxyPoolExhausted(pool.id, now) || isProxyPoolExhausted(pool.url, now)) return false;
+  if (providerId === "opencode" && getOpencodeGateState(pool.url, now)) return false;
+  return true;
+}
+
+function shuffleCopy(list) {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+function rotateByCursor(providerId, list) {
+  if (list.length === 0) return [];
+  const cursor = proxyRotationCursors.get(providerId) || 0;
+  const start = cursor % list.length;
+  const ordered = [];
+  for (let i = 0; i < list.length; i++) {
+    ordered.push(list[(start + i) % list.length]);
+  }
+  proxyRotationCursors.set(providerId, (start + 1) % list.length);
+  return ordered;
+}
+
+function sortVerifiedLanesByLoad(entries, providerId) {
+  if (entries.length === 0) return [];
+  const sorted = [...entries].sort((a, b) => {
+    const loadDiff = a.readiness.activeSessions - b.readiness.activeSessions;
+    if (loadDiff !== 0) return loadDiff;
+    const rankA = Number.isFinite(a.readiness.eligibleOrderRank) ? a.readiness.eligibleOrderRank : Number.MAX_SAFE_INTEGER;
+    const rankB = Number.isFinite(b.readiness.eligibleOrderRank) ? b.readiness.eligibleOrderRank : Number.MAX_SAFE_INTEGER;
+    if (rankA !== rankB) return rankA - rankB;
+    const nodeA = extractWarpNode(a.pool);
+    const nodeB = extractWarpNode(b.pool);
+    if (nodeA !== null && nodeB !== null && nodeA !== nodeB) return nodeA - nodeB;
+    if (nodeA === null && nodeB !== null) return 1;
+    if (nodeA !== null && nodeB === null) return -1;
+    return Number(a.pool.id) - Number(b.pool.id);
+  });
+
+  const tieSeq = warpFairTieCounters.get(providerId) || 0;
+  const fair = [];
+  let i = 0;
+  while (i < sorted.length) {
+    let j = i + 1;
+    while (j < sorted.length
+      && sorted[j].readiness.activeSessions === sorted[i].readiness.activeSessions
+      && sorted[j].readiness.eligibleOrderRank === sorted[i].readiness.eligibleOrderRank) {
+      j++;
+    }
+    const group = sorted.slice(i, j);
+    const offset = tieSeq % group.length;
+    for (let k = 0; k < group.length; k++) {
+      fair.push(group[(offset + k) % group.length].pool);
+    }
+    i = j;
+  }
+  warpFairTieCounters.set(providerId, tieSeq + 1);
+  return fair;
+}
+
+function resolvePinnedLane(providerId, options) {
+  const opts = typeof options === "string" ? { sessionKey: options } : options;
+  if (!opts || typeof opts !== "object" || !opts.sessionKey) return null;
+  const scope = opts.sessionScope || opts.scope || PIN_SCOPE_CLIENT;
+  const model = opts.model ?? opts.modelId ?? null;
+  return sessionPins.getLane(providerId, opts.sessionKey, model, scope);
+}
+
+function poolMatchesLanePin(pool, lanePin) {
+  if (!lanePin) return false;
+  return String(pool.id) === String(lanePin) || String(pool.url) === String(lanePin);
+}
+
 /**
  * Rencana proxy untuk satu request: paling banyak tiga proxy aktif yang
  * berbeda. Bergiliran dimulai dari kursor dan kursor maju satu langkah per
@@ -48,38 +129,62 @@ export function setProxyRotationStrategy(providerId, strategy) {
  */
 export const PROXY_GATEWAY_MAX_ATTEMPTS = 5;
 
-export function planProxyRotationEntries(providerId, strategy, scopedIds = null, now = Date.now()) {
+export function planProxyRotationEntries(providerId, strategy, scopedIds = null, now = Date.now(), options = null) {
   if (strategy !== "round_robin" && strategy !== "random") return [];
   const active = getProxyPools().filter((p) => Number(p.is_active) === 1
     && (!scopedIds || (scopedIds.includes(Number(p.id)) && !validateProxyAddress(p.url))));
   if (active.length === 0) return [];
 
-  let rawOrdered;
-  if (strategy === "random") {
-    rawOrdered = [...active];
-    for (let i = rawOrdered.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [rawOrdered[i], rawOrdered[j]] = [rawOrdered[j], rawOrdered[i]];
+  const loadAwareEntries = [];
+  const regularPools = [];
+  for (const pool of active) {
+    if (extractWarpNode(pool) !== null) {
+      const readiness = getWarpPoolReadiness(pool, now);
+      if (readiness.loadAware === true) {
+        // A verified /v1/nodes snapshot owns this lane: unhealthy, draining,
+        // stale, or load-unknown lanes are never treated as healthy/zero-load.
+        if (readiness.eligible === true && readiness.activeSessions !== null) {
+          loadAwareEntries.push({ pool, readiness });
+        }
+        continue;
+      }
     }
-  } else {
-    const cursor = proxyRotationCursors.get(providerId) || 0;
-    const start = cursor % active.length;
-    rawOrdered = [];
-    for (let i = 0; i < active.length; i++) {
-      rawOrdered.push(active[(start + i) % active.length]);
+    regularPools.push(pool);
+  }
+
+  const orderedCandidates = [];
+  if (loadAwareEntries.length > 0) {
+    orderedCandidates.push(...sortVerifiedLanesByLoad(loadAwareEntries, providerId));
+  }
+
+  if (loadAwareEntries.length === 0 && regularPools.length === active.length) {
+    // Historical ordering path: identical cursor/random semantics when no
+    // verified /v1/nodes snapshot participates in this plan.
+    if (strategy === "random") {
+      orderedCandidates.push(...shuffleCopy(active));
+    } else {
+      orderedCandidates.push(...rotateByCursor(providerId, active));
     }
-    proxyRotationCursors.set(providerId, (start + 1) % active.length);
+  } else if (regularPools.length > 0) {
+    if (strategy === "random") orderedCandidates.push(...shuffleCopy(regularPools));
+    else orderedCandidates.push(...rotateByCursor(providerId, regularPools));
   }
 
   // Prioritize active proxies that are NOT currently exhausted or in gate cooldown
-  const isAvailable = (p) => {
-    if (isProxyPoolExhausted(p.id, now) || isProxyPoolExhausted(p.url, now)) return false;
-    if (providerId === "opencode" && getOpencodeGateState(p.url, now)) return false;
-    return true;
-  };
-  const healthy = rawOrdered.filter(isAvailable);
-  const coolingDown = rawOrdered.filter((p) => !isAvailable(p));
-  const ordered = healthy.length > 0 ? [...healthy, ...coolingDown] : rawOrdered;
+  const healthy = orderedCandidates.filter((p) => isPoolAvailableForPlan(p, providerId, now));
+  const coolingDown = orderedCandidates.filter((p) => !isPoolAvailableForPlan(p, providerId, now));
+  let ordered = healthy.length > 0 ? [...healthy, ...coolingDown] : orderedCandidates;
+
+  // Established session affinity wins among currently healthy lanes, but never
+  // overrides a quota/gate cooldown or a lane removed by readiness validation.
+  const pinnedLane = resolvePinnedLane(providerId, options);
+  if (pinnedLane && healthy.length > 0) {
+    const pinnedIndex = healthy.findIndex((p) => poolMatchesLanePin(p, pinnedLane));
+    if (pinnedIndex > 0) {
+      const pinnedPool = healthy[pinnedIndex];
+      ordered = [pinnedPool, ...healthy.filter((_, idx) => idx !== pinnedIndex), ...coolingDown];
+    }
+  }
 
   const expanded = [];
   const hasGateway = ordered.some((p) => p.kind === "gateway");
@@ -108,6 +213,6 @@ export function planProxyRotationEntries(providerId, strategy, scopedIds = null,
   return expanded;
 }
 
-export function planProxyRotation(providerId, strategy, now = Date.now()) {
-  return planProxyRotationEntries(providerId, strategy, null, now).map((entry) => entry.url);
+export function planProxyRotation(providerId, strategy, now = Date.now(), options = null) {
+  return planProxyRotationEntries(providerId, strategy, null, now, options).map((entry) => entry.url);
 }

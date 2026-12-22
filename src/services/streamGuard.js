@@ -99,34 +99,42 @@ function normalizeMidstreamErrors(res, format, label, onError) {
         return;
       }
       try {
-        const { done, value } = await reader.read();
-        if (done) {
-          pending += decoder.decode();
-          if (pending) controller.enqueue(textEncoder.encode(pending));
-          stopped = true;
-          controller.close();
-          return;
-        }
-        pending += decoder.decode(value, { stream: true });
+        // A frame can be split across chunks (for example one SSE line per chunk).
+        // Keep reading until at least one complete block is emitted so the
+        // consumer is never left waiting on a pull that produced no data.
         while (true) {
-          const boundary = pending.match(/\r?\n\r?\n/);
-          if (!boundary) break;
-          const end = boundary.index + boundary[0].length;
-          const block = pending.slice(0, end);
-          pending = pending.slice(end);
-          const parsed = parseCompleteSseBlock(block);
-          if (parsed.event && isStreamErrorEvent(parsed.eventName, parsed.event)) {
-            logQuiet(`[zenith] Stream error from ${label}: phase=midstream code=${parsed.event?.error?.code || parsed.event?.reason || "upstream_error"}`, "warn");
-            try {
-              onError?.({ event: parsed.event, phase: "midstream" });
-            } catch {}
-            controller.enqueue(textEncoder.encode(midstreamErrorFrame(format, parsed.event, label)));
+          const { done, value } = await reader.read();
+          if (done) {
+            pending += decoder.decode();
+            if (pending) controller.enqueue(textEncoder.encode(pending));
             stopped = true;
-            await reader.cancel();
             controller.close();
             return;
           }
-          controller.enqueue(textEncoder.encode(block));
+          pending += decoder.decode(value, { stream: true });
+          let emitted = false;
+          while (true) {
+            const boundary = pending.match(/\r?\n\r?\n/);
+            if (!boundary) break;
+            const end = boundary.index + boundary[0].length;
+            const block = pending.slice(0, end);
+            pending = pending.slice(end);
+            const parsed = parseCompleteSseBlock(block);
+            if (parsed.event && isStreamErrorEvent(parsed.eventName, parsed.event)) {
+              logQuiet(`[zenith] Stream error from ${label}: phase=midstream code=${parsed.event?.error?.code || parsed.event?.reason || "upstream_error"}`, "warn");
+              try {
+                onError?.({ event: parsed.event, phase: "midstream" });
+              } catch {}
+              controller.enqueue(textEncoder.encode(midstreamErrorFrame(format, parsed.event, label)));
+              stopped = true;
+              await reader.cancel();
+              controller.close();
+              return;
+            }
+            controller.enqueue(textEncoder.encode(block));
+            emitted = true;
+          }
+          if (emitted) return;
         }
       } catch (err) {
         stopped = true;

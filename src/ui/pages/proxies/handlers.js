@@ -1,6 +1,7 @@
 import {
   createProxyPool,
   importProxyLines,
+  listProxyPools,
   testProxyPool,
   updateProxyPoolEntry,
   updateProxyPoolBindings,
@@ -171,4 +172,29 @@ export async function handleBulkDeleteProxies(c) {
     } catch {}
   }
   return c.redirect(`/dashboard/proxies?deleted=${deletedCount > 0 ? 1 : 0}`);
+}
+
+export async function handleRefreshAllProxies(c) {
+  const activePools = listProxyPools().filter((p) => Number(p.is_active) === 1);
+  const concurrency = 5;
+  let okCount = 0;
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < activePools.length) {
+      const pool = activePools[cursor++];
+      try {
+        const res = await testProxyPool(pool.id);
+        if (res?.ok) okCount++;
+      } catch {}
+      try {
+        await probePoolEgressIp(pool.id);
+      } catch {}
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, activePools.length) }, () => worker())
+  );
+  return c.redirect(`/dashboard/proxies?refreshed=${okCount}&total=${activePools.length}`);
 }

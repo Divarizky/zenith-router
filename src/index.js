@@ -75,6 +75,7 @@ import {
   handleDeleteProxy,
   handleToggleProxy,
   handleBulkEnableProxies,
+  handleRefreshAllProxies,
   handleBulkDisableProxies,
   handleBulkDeleteProxies,
 } from "./ui/pages/proxies.js";
@@ -346,6 +347,7 @@ app.post("/dashboard/proxies/update", (c) => handleUpdateProxy(c));
 app.post("/dashboard/proxies/delete", (c) => handleDeleteProxy(c));
 app.post("/dashboard/proxies/toggle", (c) => handleToggleProxy(c));
 app.post("/dashboard/proxies/bulk-enable", (c) => handleBulkEnableProxies(c));
+app.post("/dashboard/proxies/refresh-all", (c) => handleRefreshAllProxies(c));
 app.post("/dashboard/proxies/bulk-disable", (c) => handleBulkDisableProxies(c));
 app.post("/dashboard/proxies/bulk-delete", (c) => handleBulkDeleteProxies(c));
 

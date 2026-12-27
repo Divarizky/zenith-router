@@ -220,6 +220,9 @@ export function renderProxyContent(query = {}, lang = DEFAULT_LANGUAGE) {
       ${
         pools.length > 0
           ? `<form id="proxy-bulk-form" method="POST" class="proxy-bulk-actions-form">
+        <button type="submit" class="btn btn-sm btn-ghost" formaction="/dashboard/proxies/refresh-all" title="Re-test konektivitas dan probe exit IP semua node aktif (maks. 5 paralel, aman tanpa memutus SSE)">
+          Refresh All Nodes
+        </button>
         <button type="submit" class="btn btn-sm btn-ghost" formaction="/dashboard/proxies/bulk-enable" data-requires-selection="proxies" disabled>
           Aktifkan Terpilih (<span data-selected-count="proxies">0</span>)
         </button>

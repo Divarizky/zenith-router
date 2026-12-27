@@ -8,6 +8,7 @@ export {
   handleDeleteProxy,
   handleToggleProxy,
   handleBulkEnableProxies,
+  handleRefreshAllProxies,
   handleBulkDisableProxies,
   handleBulkDeleteProxies,
 } from "./proxies/handlers.js";

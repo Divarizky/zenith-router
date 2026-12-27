@@ -1,4 +1,5 @@
 import { getPoolEgressIp } from "../../../services/proxyEgressProbe.js";
+import { getProxyTokenUsage, DEFAULT_TOKEN_BUDGET } from "../../../services/proxyPools/tokenBudget.js";
 import { escapeHtml } from "../../html.js";
 import { icon } from "../../layout.js";
 
@@ -142,7 +143,14 @@ function renderProxyRow(pool, noAuthRotatingProviders = [], duplicateIds = new S
         })()
       : `<div class="proxy-bound-empty"><span class="proxy-bound-empty-dash">&mdash;</span> <span>0 akun terikat</span></div>`;
 
-  const modeBadgesList = [kindBadge, warpReadinessBadge, noAuthRotatingBadge, exhaustedBadge].filter(Boolean);
+  const tokenUsage = getProxyTokenUsage(pool);
+  const usedTokens = Number(tokenUsage?.total_tokens) || 0;
+  const budgetTokens = Number(DEFAULT_TOKEN_BUDGET) || 250_000;
+  const overBudget = usedTokens >= budgetTokens;
+  const fmtTok = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
+  const tokenBudgetBadge = `<span class="pill ${overBudget ? "pill-warning" : usedTokens > 0 ? "pill-info" : ""}" data-proxy-token-budget="${pool.id}" title="Pemakaian token 1 jam terakhir: ${usedTokens.toLocaleString("en-US")} / ${budgetTokens.toLocaleString("en-US")} (${Number(tokenUsage?.request_count) || 0} req)">${fmtTok(usedTokens)} / ${fmtTok(budgetTokens)} tok</span>`;
+
+  const modeBadgesList = [kindBadge, warpReadinessBadge, tokenBudgetBadge, noAuthRotatingBadge, exhaustedBadge].filter(Boolean);
   const modeBadgesHtml = modeBadgesList.length > 0 ? `<div class="proxy-mode-badges">${modeBadgesList.join(" ")}</div>` : "";
 
   return `

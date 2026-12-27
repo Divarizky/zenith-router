@@ -5,6 +5,7 @@ import { sessionPins, PIN_SCOPE_CLIENT } from "../sessionPin.js";
 import { validateProxyAddress } from "./validation.js";
 import { getProxyPoolExhaustedUntil, isProxyPoolExhausted, extractWarpNode } from "./signals.js";
 import { getWarpPoolReadiness } from "./warpReadiness.js";
+import { isProxyTokenBudgetExceeded } from "./tokenBudget.js";
 
 const ROT_FIELD = "rotate_" + "token";
 
@@ -170,10 +171,13 @@ export function planProxyRotationEntries(providerId, strategy, scopedIds = null,
     else orderedCandidates.push(...rotateByCursor(providerId, regularPools));
   }
 
-  // Prioritize active proxies that are NOT currently exhausted or in gate cooldown
+  // Prioritize active proxies that are NOT currently exhausted or in gate cooldown,
+  // and among healthy lanes prefer those still under the hourly token budget (250k default).
   const healthy = orderedCandidates.filter((p) => isPoolAvailableForPlan(p, providerId, now));
+  const underBudget = healthy.filter((p) => !isProxyTokenBudgetExceeded(p, { now }));
+  const overBudget = healthy.filter((p) => isProxyTokenBudgetExceeded(p, { now }));
   const coolingDown = orderedCandidates.filter((p) => !isPoolAvailableForPlan(p, providerId, now));
-  let ordered = healthy.length > 0 ? [...healthy, ...coolingDown] : orderedCandidates;
+  let ordered = healthy.length > 0 ? [...underBudget, ...overBudget, ...coolingDown] : orderedCandidates;
 
   // Established session affinity wins among currently healthy lanes, but never
   // overrides a quota/gate cooldown or a lane removed by readiness validation.

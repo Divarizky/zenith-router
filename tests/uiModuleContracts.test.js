@@ -33,7 +33,7 @@ test("UI facades retain their public exports", () => {
   assert.deepEqual(Object.keys(proxiesFacade).sort(), [
     "handleAddProxy", "handleBulkDeleteProxies", "handleBulkDisableProxies",
     "handleBulkEnableProxies", "handleDeleteProxy", "handleImportProxies",
-    "handleProbeProxyIp", "handleTestProxy", "handleToggleProxy",
+    "handleProbeProxyIp", "handleRefreshAllProxies", "handleTestProxy", "handleToggleProxy",
     "handleUpdateProxy", "renderProxiesPage", "renderProxyContent",
   ].sort());
   assert.equal(proxiesFacade.renderProxyContent, proxyRendering.renderProxyContent);

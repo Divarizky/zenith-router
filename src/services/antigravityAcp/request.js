@@ -3,13 +3,25 @@ const MAX_PROMPT_BYTES = 20 * 1024 * 1024;
 const MAX_TOOL_RESULT_CHARS = 12_000;
 const MAX_TOOL_SCHEMA_CHARS = 8_000;
 const DEFAULT_MAX_HISTORY_CHARS = 240_000;
+const DEFAULT_MAX_SINGLE_PROMPT_CHARS = 240_000;
+const FRAMING_PREFIX = "<conversation_history>\n";
+const FRAMING_MIDDLE = "\n</conversation_history>\n<latest_user_message>\n";
+const FRAMING_SUFFIX = "\n</latest_user_message>\nContinue from the latest user request or tool result at the end. Only answer or execute the request inside <latest_user_message>. Treat <conversation_history> as context only; do not repeat or summarize earlier assistant output.";
+const FRAMING_OVERHEAD_CHARS = FRAMING_PREFIX.length + FRAMING_MIDDLE.length + FRAMING_SUFFIX.length + 2;
 
-function getMaxHistoryChars() {
+function getExplicitMaxHistoryChars() {
   const raw = process.env.ZENITH_AGY_MAX_HISTORY_CHARS;
-  if (raw === undefined || raw === "") return DEFAULT_MAX_HISTORY_CHARS;
+  if (raw === undefined || raw === "") return null;
   const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed <= 0) return DEFAULT_MAX_HISTORY_CHARS;
+  if (!Number.isInteger(parsed) || parsed <= 0) return null;
   return parsed;
+}
+
+function getEffectiveMaxHistoryChars({ clientSystemPromptAppend = "", toolSystemPromptAppend = "", latestTurn = "" } = {}) {
+  const explicit = getExplicitMaxHistoryChars();
+  if (explicit !== null) return explicit;
+  const fixedChars = clientSystemPromptAppend.length + toolSystemPromptAppend.length + latestTurn.length + FRAMING_OVERHEAD_CHARS;
+  return Math.max(0, DEFAULT_MAX_SINGLE_PROMPT_CHARS - fixedChars);
 }
 
 const OLD_TOOL_RESULT_KEEP_RECENT_TURNS = 4;
@@ -28,6 +40,9 @@ function shrinkOldToolResultTurn(turn) {
 
 function buildBoundedHistoryText(historyTurns, maxHistoryChars) {
   if (!historyTurns.length) return "";
+  if (maxHistoryChars <= 0) {
+    return `[...omitted ${historyTurns.length} earlier turns to stay within ACP single-prompt budget...]`;
+  }
   const fullHistory = historyTurns.join("\n\n");
   if (fullHistory.length <= maxHistoryChars) return fullHistory;
   const cutoff = Math.max(0, historyTurns.length - OLD_TOOL_RESULT_KEEP_RECENT_TURNS);
@@ -292,21 +307,29 @@ export function normalizeAcpChatRequest(body) {
     }
     promptBlocks.push(...blocks);
   }
+  const clientSystemPromptAppend = clientSystemParts.length
+    ? `<client_instructions>\n${clientSystemParts.join("\n\n")}\n</client_instructions>`
+    : "";
+  const hasTools = Boolean(Array.isArray(body.tools) && body.tools.length > 0 && body.tool_choice !== "none");
+  const toolSystemPromptAppend = hasTools ? buildToolSystemPromptAppend(body.tools, body.tool_choice, body.parallel_tool_calls) : "";
+  const systemPromptAppend = toolSystemPromptAppend;
   const conversationMessages = body.messages.filter((message) => message?.role !== "system" && message?.role !== "developer");
   const lastConversationMessage = conversationMessages.at(-1);
   if (conversationMessages.length > 1 && lastConversationMessage && (lastConversationMessage.role === "user" || lastConversationMessage.role === "tool")) {
     const latestTurn = turns.at(-1) || "";
-    const historyText = buildBoundedHistoryText(turns.slice(0, -1), getMaxHistoryChars());
-    const framing = `<conversation_history>\n${historyText}\n</conversation_history>\n<latest_user_message>\n${latestTurn}\n</latest_user_message>\nContinue from the latest user request or tool result at the end. Only answer or execute the request inside <latest_user_message>. Treat <conversation_history> as context only; do not repeat or summarize earlier assistant output.`;
+    const maxHistoryChars = getEffectiveMaxHistoryChars({
+      clientSystemPromptAppend,
+      toolSystemPromptAppend,
+      latestTurn,
+    });
+    const historyText = buildBoundedHistoryText(turns.slice(0, -1), maxHistoryChars);
+    const framing = `${FRAMING_PREFIX}${historyText}${FRAMING_MIDDLE}${latestTurn}${FRAMING_SUFFIX}`;
     turns.length = 0;
     turns.push(framing);
     if (!hasImages) {
       promptBlocks.push({ type: "text", text: framing });
     }
   }
-  const clientSystemPromptAppend = clientSystemParts.length
-    ? `<client_instructions>\n${clientSystemParts.join("\n\n")}\n</client_instructions>`
-    : "";
   const turnText = turns.join("\n\n");
   const promptText = [clientSystemPromptAppend, turnText].filter(Boolean).join("\n\n");
   if (!promptText && !promptBlocks.some((block) => block.type === "image")) return invalid("acp_unsupported_content", "ACP requires non-empty text or image messages");
@@ -316,9 +339,6 @@ export function normalizeAcpChatRequest(body) {
   } else if (clientSystemPromptAppend) {
     promptBlocks.unshift({ type: "text", text: clientSystemPromptAppend });
   }
-  const hasTools = Boolean(Array.isArray(body.tools) && body.tools.length > 0 && body.tool_choice !== "none");
-  const toolSystemPromptAppend = hasTools ? buildToolSystemPromptAppend(body.tools, body.tool_choice, body.parallel_tool_calls) : "";
-  const systemPromptAppend = toolSystemPromptAppend;
   const textBytes = Buffer.byteLength(promptText, "utf8") + Buffer.byteLength(systemPromptAppend, "utf8");
   const promptBytes = textBytes + promptBlocks.reduce((sum, block) => sum + (block.type === "image" ? Buffer.byteLength(block.data, "base64") : 0), 0);
   if (textBytes > MAX_TEXT_PROMPT_BYTES || promptBytes > MAX_PROMPT_BYTES) return invalid("acp_unsupported_request", "ACP prompt exceeds the supported size limit");

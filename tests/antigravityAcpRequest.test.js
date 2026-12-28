@@ -249,3 +249,42 @@ test("shrinks older tool_result turns before omitting earlier conversation turns
     else process.env.ZENITH_AGY_MAX_HISTORY_CHARS = prev;
   }
 });
+
+test("dynamically shrinks history budget when system and tool prompts are large, preserving latest_user_message", () => {
+  const prev = process.env.ZENITH_AGY_MAX_HISTORY_CHARS;
+  try {
+    delete process.env.ZENITH_AGY_MAX_HISTORY_CHARS;
+    const hugeSystem = "S".repeat(140_000);
+    const tools = Array.from({ length: 10 }, (_, i) => ({
+      type: "function",
+      function: {
+        name: `tool_${i}`,
+        description: "D".repeat(2_000),
+        parameters: { type: "object", properties: { arg: { type: "string" } } },
+      },
+    }));
+    const latestMarker = "LATEST_DISCORD_MESSAGE_MUST_SURVIVE";
+    const result = normalizeAcpChatRequest({
+      model: "agy/gemini-helium",
+      tools,
+      messages: [
+        { role: "system", content: hugeSystem },
+        { role: "user", content: "EARLY_TURN_1_" + "a".repeat(50_000) },
+        { role: "assistant", content: "EARLY_REPLY_1_" + "b".repeat(50_000) },
+        { role: "user", content: "EARLY_TURN_2_" + "c".repeat(50_000) },
+        { role: "assistant", content: "RECENT_REPLY_" + "d".repeat(10_000) },
+        { role: "user", content: latestMarker },
+      ],
+    });
+    assert.equal(result.ok, true);
+    const totalChars = result.promptText.length + result.toolSystemPromptAppend.length;
+    assert.ok(totalChars <= 240_500, `expected totalChars <= 240500, got ${totalChars}`);
+    assert.match(result.promptText, /\[\.\.\.omitted \d+ earlier turns to stay within ACP single-prompt budget\.\.\.\]/);
+    assert.doesNotMatch(result.promptText, /EARLY_TURN_1_/);
+    assert.ok(result.promptText.includes(latestMarker));
+    assert.match(result.promptText, new RegExp(`<latest_user_message>\\nuser: ${latestMarker}\\n<\\/latest_user_message>`));
+  } finally {
+    if (prev === undefined) delete process.env.ZENITH_AGY_MAX_HISTORY_CHARS;
+    else process.env.ZENITH_AGY_MAX_HISTORY_CHARS = prev;
+  }
+});

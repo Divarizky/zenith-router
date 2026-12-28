@@ -283,7 +283,7 @@ export function renderProxyContent(query = {}, lang = DEFAULT_LANGUAGE) {
               <label for="add-proxy-kind">Mode Proxy</label>
               <select id="add-proxy-kind" name="kind" class="input-select" style="width: 100%;">
                 <option value="single" selected>Single Proxy</option>
-                <option value="gateway">Rotating Gateway / 1-Gate LB (mis. HAProxy :3128)</option>
+                <option value="gateway">Rotating Gateway / Load Balancer</option>
               </select>
             </div>
             <div class="field">
@@ -293,7 +293,7 @@ export function renderProxyContent(query = {}, lang = DEFAULT_LANGUAGE) {
           </div>
           <div class="field">
             <label for="add-proxy-rotate-url">Rotate Webhook URL (opsional)</label>
-            <input type="text" id="add-proxy-rotate-url" name="rotate_url" placeholder="http://100.90.253.83:8405/rotate" autocorrect="off" autocapitalize="none" spellcheck="false" />
+            <input type="text" id="add-proxy-rotate-url" name="rotate_url" placeholder="http://127.0.0.1:8080/rotate" autocorrect="off" autocapitalize="none" spellcheck="false" />
           </div>
           <div class="field">
             <label for="add-proxy-rotate-auth">Rotate Webhook Bearer Auth (opsional)</label>

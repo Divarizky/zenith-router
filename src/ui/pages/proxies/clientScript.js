@@ -110,7 +110,7 @@ export const PROXIES_CLIENT_SCRIPT = `
         var ex = pool.exhaustedState;
         if (ex && ex.until > nowMs) {
           var rem = Math.max(1, Math.ceil((ex.until - nowMs) / 1000));
-          var srcLabel = ex.source === 'retry-after' ? 'Retry-After' : (ex.source === 'warp-cooldown' ? 'WARP 45s' : 'reset UTC');
+          var srcLabel = ex.source === 'retry-after' ? 'Retry-After' : (ex.source === 'warp-cooldown' ? 'cooldown 45s' : 'reset UTC');
           exhEl.style.display = '';
           exhEl.innerHTML = 'kuota cooldown (' + rem + 's &middot; ' + esc(srcLabel) + ')';
         } else {

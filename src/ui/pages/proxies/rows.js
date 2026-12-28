@@ -54,7 +54,7 @@ function renderProxyRow(pool, noAuthRotatingProviders = [], duplicateIds = new S
     : 0;
   const exhaustedBadge =
     remainingSec > 0
-      ? `<span class="pill pill-warning" data-proxy-exhausted="${pool.id}" data-until="${exhaustedState.until}" title="Kuota OpenCode cooldown dibuat ${fmtTestTime(exhaustedState.at)} WIB">kuota cooldown (${remainingSec}s &middot; sampai ${fmtTestTime(exhaustedState.until)} WIB &middot; ${escapeHtml(exhaustedState.source === "retry-after" ? "Retry-After" : exhaustedState.source === "warp-cooldown" ? "WARP 45s" : "reset UTC")})</span>`
+      ? `<span class="pill pill-warning" data-proxy-exhausted="${pool.id}" data-until="${exhaustedState.until}" title="Kuota OpenCode cooldown dibuat ${fmtTestTime(exhaustedState.at)} WIB">kuota cooldown (${remainingSec}s &middot; sampai ${fmtTestTime(exhaustedState.until)} WIB &middot; ${escapeHtml(exhaustedState.source === "retry-after" ? "Retry-After" : exhaustedState.source === "warp-cooldown" ? "cooldown 45s" : "reset UTC")})</span>`
       : `<span class="pill pill-warning" data-proxy-exhausted="${pool.id}" style="display:none;"></span>`;
   const warpReadiness = pool.warpReadiness;
   const isWarpCard = /^warp-node-\d+$/i.test(String(pool.name || ""));

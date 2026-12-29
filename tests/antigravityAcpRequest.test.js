@@ -31,7 +31,7 @@ test("rejects unsupported request options and multimodal content with distinct c
     { ...base, tools: [{ type: "function" }] },
     { ...base, tools: [{ type: "function", function: { name: "ping" } }], tool_choice: { type: "function", function: { name: "missing" } } },
     { ...base, n: 2 },
-    { ...base, response_format: { type: "json_object" } },
+    { ...base, response_format: { type: "invalid_format" } },
     { ...base, messages: [{ role: "tool", content: "x" }] },
   ]) assert.equal(normalizeAcpChatRequest(body).code, "acp_unsupported_request");
   for (const type of ["input_audio", "file"]) {
@@ -59,6 +59,42 @@ test("skips empty messages, permits text-only OpenAI options, and enforces promp
   assert.equal(accepted.ok, true);
   assert.deepEqual(accepted.ignoredParams, ["n", "logprobs", "response_format", "modalities"]);
   assert.equal(normalizeAcpChatRequest({ ...base, messages: [{ role: "user", content: "x".repeat(2 * 1024 * 1024 + 1) }] }).code, "acp_unsupported_request");
+});
+
+test("gracefully downgrades json_object and json_schema response_format to prompt instructions", () => {
+  const jsonObjectRes = normalizeAcpChatRequest({
+    ...base,
+    response_format: { type: "json_object" },
+  });
+  assert.equal(jsonObjectRes.ok, true);
+  assert.match(jsonObjectRes.clientSystemPromptAppend, /valid JSON only/i);
+  assert.match(jsonObjectRes.clientSystemPromptAppend, /markdown code fences/i);
+  assert.match(jsonObjectRes.promptText, /valid JSON only/i);
+
+  const schema = {
+    type: "object",
+    properties: { title: { type: "string" } },
+    required: ["title"],
+  };
+  const jsonSchemaRes = normalizeAcpChatRequest({
+    ...base,
+    response_format: {
+      type: "json_schema",
+      json_schema: { name: "title_response", schema },
+    },
+  });
+  assert.equal(jsonSchemaRes.ok, true);
+  assert.match(jsonSchemaRes.clientSystemPromptAppend, /valid JSON only/i);
+  assert.match(jsonSchemaRes.clientSystemPromptAppend, /title_response/);
+  assert.ok(jsonSchemaRes.clientSystemPromptAppend.includes(JSON.stringify(schema)));
+  assert.ok(jsonSchemaRes.promptText.includes(JSON.stringify(schema)));
+
+  const textRes = normalizeAcpChatRequest({
+    ...base,
+    response_format: { type: "text" },
+  });
+  assert.equal(textRes.ok, true);
+  assert.equal(textRes.clientSystemPromptAppend, "");
 });
 
 test("accepts OpenAI tools, tool_choice, parallel_tool_calls, and serializes assistant tool_calls and tool results", () => {

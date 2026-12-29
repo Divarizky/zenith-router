@@ -137,7 +137,22 @@ function supportedOptions(body) {
   if (body.logprobs !== undefined && body.logprobs !== false) return reject("ACP does not support logprobs");
   if (body.top_logprobs !== undefined) return reject("ACP does not support top_logprobs");
   if (body.response_format !== undefined) {
-    if (body.response_format?.type !== "text" || Object.keys(body.response_format).some(key => key !== "type")) return reject("ACP supports only text response format");
+    const rf = body.response_format;
+    const rfType = rf?.type;
+    if (!rf || typeof rf !== "object" || Array.isArray(rf)) {
+      return reject("ACP supports only text, json_object, or json_schema response format");
+    }
+    if (rfType === "text") {
+      if (Object.keys(rf).some(key => key !== "type")) return reject("ACP supports only text, json_object, or json_schema response format");
+    } else if (rfType === "json_object") {
+      // Gracefully downgraded via prompt instruction in normalizeAcpChatRequest.
+    } else if (rfType === "json_schema") {
+      if (rf.json_schema !== undefined && (!rf.json_schema || typeof rf.json_schema !== "object" || Array.isArray(rf.json_schema))) {
+        return reject("ACP json_schema response format requires a valid json_schema object");
+      }
+    } else {
+      return reject("ACP supports only text, json_object, or json_schema response format");
+    }
   }
   if (body.modalities !== undefined && (!Array.isArray(body.modalities) || body.modalities.some(value => value !== "text"))) return reject("ACP supports only text modality");
   for (const key of ["audio", "prediction", "web_search_options"]) if (body[key] !== undefined) return reject(`ACP does not support ${key}`);
@@ -212,6 +227,25 @@ function truncateText(value, maxChars = MAX_TOOL_RESULT_CHARS) {
 function compactToolSchema(value) {
   const json = JSON.stringify(value ?? {});
   return truncateText(json, MAX_TOOL_SCHEMA_CHARS);
+}
+
+function buildResponseFormatInstruction(responseFormat) {
+  if (!responseFormat || typeof responseFormat !== "object") return "";
+  if (responseFormat.type === "json_object") {
+    return "Respond with valid JSON only. Do not include markdown code fences or any text outside the JSON object.";
+  }
+  if (responseFormat.type === "json_schema") {
+    const schema = responseFormat.json_schema?.schema;
+    if (schema && typeof schema === "object") {
+      const name = typeof responseFormat.json_schema?.name === "string" && responseFormat.json_schema.name.trim()
+        ? responseFormat.json_schema.name.trim()
+        : "";
+      const label = name ? ` matching schema "${name}"` : "";
+      return `Respond with valid JSON only${label}. Do not include markdown code fences or any text outside the JSON value.\nJSON Schema: ${truncateText(JSON.stringify(schema), MAX_TOOL_SCHEMA_CHARS)}`;
+    }
+    return "Respond with valid JSON only. Do not include markdown code fences or any text outside the JSON value.";
+  }
+  return "";
 }
 
 function buildToolSystemPromptAppend(tools, toolChoice, parallelToolCalls) {
@@ -307,6 +341,8 @@ export function normalizeAcpChatRequest(body) {
     }
     promptBlocks.push(...blocks);
   }
+  const responseFormatInstruction = buildResponseFormatInstruction(body.response_format);
+  if (responseFormatInstruction) clientSystemParts.push(responseFormatInstruction);
   const clientSystemPromptAppend = clientSystemParts.length
     ? `<client_instructions>\n${clientSystemParts.join("\n\n")}\n</client_instructions>`
     : "";
